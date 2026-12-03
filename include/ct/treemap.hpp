@@ -201,6 +201,33 @@ namespace ct
             return iterator(best, this);
         }
 
+        iterator prev_it(const K &k) noexcept
+        {
+            Entry *best = nil_;
+            Entry *x = root_;
+            while (x != nil_)
+            {
+                if (less(x->key, k))
+                {
+                    best = x;
+                    x = right(x);
+                }
+                else
+                    x = left(x);
+            }
+            return iterator(best, this);
+        }
+
+        iterator last_it() noexcept
+        {
+            Entry *x = root_;
+            if (x == nil_)
+                return end();
+            while (right(x) != nil_)
+                x = right(x);
+            return iterator(x, this);
+        }
+
         bool validate() const
         {
             if (root_ != nil_ && is_red(root_))

@@ -130,6 +130,34 @@ namespace ct
             return z->value;
         }
 
+        template <typename KK, typename VV>
+        Entry *insert_entry(KK &&k, VV &&v)
+        {
+            Entry *y = nil_;
+            Entry *x = root_;
+            while (x != nil_)
+            {
+                y = x;
+                if (less(k, x->key))
+                    x = left(x);
+                else if (less(x->key, k))
+                    x = right(x);
+                else
+                    return x;
+            }
+            Entry *z = pool_.allocate();
+            ::new (const_cast<void *>(static_cast<const void *>(&z->key))) K(detail::forward<KK>(k));
+            ::new (static_cast<void *>(&z->value)) V(detail::forward<VV>(v));
+            link(z, y);
+            return z;
+        }
+
+        void erase_entry(Entry *e)
+        {
+            if (e && e != nil_)
+                erase_node(e);
+        }
+
         V &operator[](const K &k)
         {
             V *v = find(k);

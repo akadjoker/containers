@@ -166,6 +166,25 @@ for p in ["[ß]", "[ẞ]", "[a-z]", "[^a-z]", "[\\w]", "[\\W]", "[^\\W]", "[\\p{
     add(p, "iv", "aAbBzZkKKßẞσςΣıİ _")
     add(p, "v", "aAbBzZkKKßẞσςΣıİ _")
     add(p, "iu", "aAbBzZkKKßẞσςΣıİ _")
+# modifiers
+MODT = ["a\nb", "A\nB", "aB", "Ab", "a\nB", "xay", "A", "\u017f", "\u212a", "k", "K", "ab", "aA", "AA", "a b", "b"]
+for p in ["(?i:a)b", "(?i:a)B", "(?-i:a)b", "(?-i:a)B", "(?s:.)", "(?-s:.)", "a(?s:.)b", "(?m:^b)", "(?-m:^b)", "(?m:a$)", "(?-m:a$)", "(?ims:^a.B$)", "(?i-s:a.)", "(?s-i:a.)", "(?i:a(?-i:b)c)", "(?-i:a(?i:b)c)",
+          "(?i:a|b)c", "(?i:ab)+", "(a)(?i:\\1)", "(a)(?-i:\\1)", "(?i:[a-c])d", "(?i:[^a])", "(?i:\\w)", "(?i:\\b)", "(?-i:\\w)", "(?i:\\p{Lu})", "(?-i:\\p{Lu})", "(?i:(?=a))A", "(?=(?i:a))A", "(?<=(?i:a))b", "(?i:k)", "(?i:\\u212a)",
+          "(?i:)", "(?i-:a)", "(?-i:)", "(?s-m:.^)", "(?i:(?i:a))", "(?i:a)+b", "(?i:a){2}", "(?<n>a)(?i:\\k<n>)", "(?<n>a)(?-i:\\k<n>)", "(?:(?i:a)|b)c", "(?i:a)(?-i:A)", "^(?m:^)a", "(?m:$)"]:
+    for f in ["", "i", "m", "s", "u", "iu", "ims", "v"]:
+        for t in MODT:
+            add(p, f, t)
+for p in ["(?-:a)", "(?ii:a)", "(?i-i:a)", "(?x:a)", "(?i", "(?i-", "(?i-m", "(?-ii:a)", "(?I:a)", "(?i-s-m:a)", "(?im-s:a)", "(?i:a", "(?i)a", "(?i-)a", "(?-i)a", "(?is-s:a)", "(?m-m:a)", "(?ims-:a)", "(?-ims:a)", "(?imsi:a)", "(?\\u0069:a)", "(? i:a)", "(?i :a)"]:
+    for f in ["", "u", "v"]:
+        add(p, f, "a")
+# strings under v
+STRT = ["abc", "ab", "a", "abab", "cab", "d", "", "1\ufe0f\u20e3", "#\ufe0f\u20e3x", "\U0001F600", "\U0001F600a", "\U0001F468\u200d\U0001F469\u200d\U0001F467", "\U0001F1E8\U0001F1ED", "\U0001F44D\U0001F3FD", "\u2614\ufe0f", "\u2614", "a\U0001F600b", "AB", "aB"]
+for p in ["[\\q{abc|d|}x]", "[\\q{abc|d|}x]+", "[\\q{ab|a}]", "[\\q{a|ab}]", "[\\q{ab}]", "[\\q{ab|c}]{2}", "^[\\q{ab|a}]b$", "[\\q{}]", "^[\\q{}a]$", "[\\q{ab}&&\\q{ab|c}]", "[\\q{ab|cd}--\\q{ab}]", "[[a-c\\q{xy}]--b]+", "(?:[\\q{ab|a}])b", "(?<=[\\q{ab|c}])d", "(?<=[\\q{ab|c}])a", "[\\q{ab|abc|abcd}]", "[\\q{abc|ab|a}]+", "[\\q{ab}a]", "[\\q{\\u0041B|c}]", "[\\q{a\\&b}]", "[^\\q{a|b}]",
+          "\\p{RGI_Emoji}", "^\\p{RGI_Emoji}+$", "\\p{Basic_Emoji}", "\\p{Emoji_Keycap_Sequence}", "^\\p{Emoji_Keycap_Sequence}$", "\\p{RGI_Emoji_Flag_Sequence}", "\\p{RGI_Emoji_Tag_Sequence}", "\\p{RGI_Emoji_Modifier_Sequence}", "\\p{RGI_Emoji_ZWJ_Sequence}",
+          "[\\p{RGI_Emoji}--\\q{\\u2614\\ufe0f}]", "[\\p{Emoji_Keycap_Sequence}&&\\q{1\\ufe0f\\u20e3|x}]", "[\\p{Emoji_Keycap_Sequence}a]", "[\\p{Emoji_Keycap_Sequence}--\\q{#\\ufe0f\\u20e3}]", "(\\p{Emoji_Keycap_Sequence})\\1", "\\p{Emoji_Keycap_Sequence}{2}", "(?<=\\p{Emoji_Keycap_Sequence})x", "[\\p{Emoji_Keycap_Sequence}\\q{ab}]+", "[\\p{RGI_Emoji}\\p{Emoji_Keycap_Sequence}]", "(?i:\\q{ab})", "[\\q{ab}](?i:[\\q{ab}])"]:
+    for f in ["v", "u", "", "gv", "yv"]:
+        for t in STRT:
+            add(p, f, t)
 # syntax errors
 for p in ["(", "(a", "a)", ")", "*", "+a", "?", "a**", "a{2,1}", "{1}", "a{1,2}{3}", "[", "[a", "[b-a]", "\\", "(?", "(?x)", "(?<a", "(?<=", "(?<!", "(?=", "(?!", "(?:", "(?i:a)", "(?-i:a)", "(?<a>b)(?<a>c)", "(?<=a)*", "(?<!a)+", "(?=a)*", "^*", "$+", "\\b+", "\\B?", "a|*", "(*)", "(?:*)",
           "a{99999999999}", "a{99999999999,1}", "a{1}?{", "x{1}{2}", "a+*", "a*?+", "a??*", "[a-z", "[\\d-", "]", "}", "{", "\\8", "\\u{110000}", "\\u{", "\\u{41", "\\u{g}", "\\ud83d\\ude0", "\\x4", "\\c", "\\c1", "\\0a", "\\00", "\\01", "\\1", "\\k<a>", "\\k", "\\-", "\\p{L}", "\\z", "\\_", "\\ ", "\\a", "\\e", "\\B+", "(?<a>.)\\k<b>", "(?<a>.)\\k<a", "(?<a>.)\\k<>", "(?<a>.)\\k<1>"]:
@@ -243,8 +262,6 @@ def main():
         uni = "u" in c[1] or "v" in c[1]
         tu = units(c[2])
         if "u" in c[1] and "v" in c[1]:
-            continue
-        if "RGI_Emoji" in c[0] or "\\q{ab" in c[0] or "\\q{}" in c[0] or "\\q{ab|c}" in c[0]:
             continue
         if uni and isinstance(r, dict) and "r" in r and 0 < r["r"][0][0] < len(tu) and 0xD800 <= tu[r["r"][0][0] - 1] <= 0xDBFF and 0xDC00 <= tu[r["r"][0][0]] <= 0xDFFF:
             continue

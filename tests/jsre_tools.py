@@ -23,7 +23,7 @@ def node_run(cases):
         json.dump([list(c) for c in cases], fh)
         path = fh.name
     try:
-        out = subprocess.run(["node", os.path.join(HERE, "jsregex_oracle.js"), path], check=True,
+        out = subprocess.run(["node", "--js-regexp-modifiers", os.path.join(HERE, "jsregex_oracle.js"), path], check=True,
                              capture_output=True, text=True, encoding="utf-8").stdout
     finally:
         os.unlink(path)

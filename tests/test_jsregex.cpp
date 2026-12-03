@@ -187,16 +187,20 @@ TEST(JsRegex, SpecWhereV8Differs)
     EXPECT_EQ(one(u"[\\p{ASCII}]", "iu", u"\x17F"), "{\"r\":[[0,1]]}");
     EXPECT_EQ(one(u"\\B", "u", u"a\xD83D\xDE00"), "{\"r\":[[3,3]]}");
     EXPECT_EQ(one(u"\\B", "gu", u"a\xD83D\xDE00", 2), "{\"r\":[[3,3]]}");
+    EXPECT_EQ(one(u"(?i:a)*?b", "", u"aB"), "null");
+    EXPECT_EQ(one(u"(?i:a)*b", "", u"aB"), "null");
+    EXPECT_EQ(one(u"(?i:a)?b", "", u"aB"), "null");
+    EXPECT_EQ(one(u"(?i:a){0,3}b", "", u"aB"), "null");
+    EXPECT_EQ(one(u"(?<=[\\q{ab|c}])d", "v", u"abd"), "{\"r\":[[2,3]]}");
 }
 
 TEST(JsRegex, UnsupportedAndFlags)
 {
     JsRegex::Error err;
     JsRegex re = JsRegex::compile(u"[\\q{ab}]", 8, JsRegex::UnicodeSets, &err);
-    EXPECT_FALSE(re.valid());
-    EXPECT_STREQ(err.message, "unsupported");
+    EXPECT_TRUE(re.valid());
     re = JsRegex::compile(u"\\p{RGI_Emoji}", 13, JsRegex::UnicodeSets, &err);
-    EXPECT_STREQ(err.message, "unsupported");
+    EXPECT_TRUE(re.valid());
     re = JsRegex::compile(u"[^\\p{RGI_Emoji}]", 16, JsRegex::UnicodeSets, &err);
     EXPECT_STREQ(err.message, "Negated character class may contain strings");
     re = JsRegex::compile(u"a", 1, JsRegex::Unicode | JsRegex::UnicodeSets, &err);

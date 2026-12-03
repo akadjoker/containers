@@ -1,5 +1,6 @@
 #pragma once
 
+#include "detail/emoji_tables.hpp"
 #include "detail/unicode_tables.hpp"
 #include "detail/utils.hpp"
 #include "sort.hpp"
@@ -359,7 +360,7 @@ namespace ct
                 P_Strings
             };
 
-            inline PropResult property_set(const char *name, std::size_t nlen, const char *value, std::size_t vlen, bool has_value, CharSet &out)
+            inline PropResult property_set(const char *name, std::size_t nlen, const char *value, std::size_t vlen, bool has_value, CharSet &out, std::uint32_t &smask)
             {
                 std::uint32_t id;
                 if (has_value)
@@ -394,9 +395,13 @@ namespace ct
                 static const char *const strs[] = {"Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence",
                                                    "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence",
                                                    "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji"};
+                static const std::uint32_t smasks[] = {1, 2, 16, 4, 8, 32, 63};
                 for (std::size_t i = 0; i < sizeof(strs) / sizeof(strs[0]); ++i)
                     if (std::strlen(strs[i]) == nlen && std::memcmp(strs[i], name, nlen) == 0)
+                    {
+                        smask = smasks[i];
                         return P_Strings;
+                    }
                 return P_Invalid;
             }
 
@@ -569,7 +574,9 @@ namespace ct
                 As_Eol,
                 As_EolMulti,
                 As_WordB,
-                As_NotWordB
+                As_NotWordB,
+                As_WordBX,
+                As_NotWordBX
             };
 
             enum LookKind : std::uint8_t
@@ -682,7 +689,7 @@ namespace ct
             {
             public:
                 Parser(const char16_t *p, std::size_t n, unsigned flags, Program &prog, Vector<Node> &nodes)
-                    : p_(p), n_(n), i_(0), icase_((flags & F_IgnoreCase) != 0), multi_((flags & F_Multiline) != 0),
+                    : p_(p), n_(n), i_(0), icase_((flags & F_IgnoreCase) != 0), multi_((flags & F_Multiline) != 0), dotall_((flags & F_DotAll) != 0),
                       vmode_((flags & F_UnicodeSets) != 0),
                       uni_((flags & (F_Unicode | F_UnicodeSets)) != 0), prog_(prog), nodes_(nodes), err_(nullptr),
                       err_off_(0), depth_(0), ngroups_(0), total_groups_(0), has_named_(false), root_(-1)
@@ -751,8 +758,10 @@ namespace ct
                 std::size_t i_;
                 bool icase_;
                 bool multi_;
+                bool dotall_;
                 bool vmode_;
                 bool uni_;
+                std::uint32_t smask_ = 0;
                 Program &prog_;
                 Vector<Node> &nodes_;
                 const char *err_;
@@ -856,6 +865,10 @@ namespace ct
                     int n = new_node(kind, 0, a, 0, -1);
                     if (kind == N_Char || kind == N_Any || kind == N_Class)
                         nodes_[static_cast<std::size_t>(n)].minw = 1;
+                    if (kind == N_Char || kind == N_Backref || kind == N_Assert)
+                        nodes_[static_cast<std::size_t>(n)].flag = icase_ ? 2 : 0;
+                    else if (kind == N_Any)
+                        nodes_[static_cast<std::size_t>(n)].flag = dotall_ ? 4 : 0;
                     return n;
                 }
 
@@ -1206,6 +1219,29 @@ namespace ct
                             idx = ++ngroups_;
                             prog_.names.push_back(static_cast<String &&>(name));
                         }
+                        else if (c == '-' || c == 'i' || c == 'm' || c == 's')
+                        {
+                            bool nic, nml, nda;
+                            if (!parse_modifiers(nic, nml, nda))
+                                return -1;
+                            bool oic = icase_, oml = multi_, oda = dotall_;
+                            icase_ = nic;
+                            multi_ = nml;
+                            dotall_ = nda;
+                            int mbody = parse_alt();
+                            icase_ = oic;
+                            multi_ = oml;
+                            dotall_ = oda;
+                            if (err_)
+                                return -1;
+                            if (i_ >= n_ || p_[i_] != ')')
+                            {
+                                fail("Unterminated group");
+                                return -1;
+                            }
+                            ++i_;
+                            return mbody;
+                        }
                         else
                         {
                             fail("Invalid group");
@@ -1233,6 +1269,61 @@ namespace ct
                         return make_look(lk, body);
                     }
                     return idx ? make_group(idx, body) : body;
+                }
+
+                bool parse_modifiers(bool &ic, bool &ml, bool &da)
+                {
+                    ++i_;
+                    unsigned add = 0, rem = 0;
+                    bool neg = false, any = false;
+                    for (;;)
+                    {
+                        if (i_ >= n_)
+                        {
+                            fail("Invalid group");
+                            return false;
+                        }
+                        char16_t c = p_[i_];
+                        if (c == ':')
+                        {
+                            ++i_;
+                            break;
+                        }
+                        if (c == '-')
+                        {
+                            if (neg)
+                            {
+                                fail("Multiple dashes in flag group");
+                                return false;
+                            }
+                            neg = true;
+                            ++i_;
+                            continue;
+                        }
+                        unsigned bit = c == 'i' ? 1u : c == 'm' ? 2u : c == 's' ? 4u : 0u;
+                        if (!bit)
+                        {
+                            fail("Invalid group");
+                            return false;
+                        }
+                        if ((add | rem) & bit)
+                        {
+                            fail("Repeated flag in flag group");
+                            return false;
+                        }
+                        (neg ? rem : add) |= bit;
+                        any = true;
+                        ++i_;
+                    }
+                    if (neg && !any)
+                    {
+                        fail("Invalid flag group");
+                        return false;
+                    }
+                    ic = (add & 1u) ? true : (rem & 1u) ? false : icase_;
+                    ml = (add & 2u) ? true : (rem & 2u) ? false : multi_;
+                    da = (add & 4u) ? true : (rem & 4u) ? false : dotall_;
+                    return true;
                 }
 
                 bool parse_name(String &out)
@@ -1445,7 +1536,7 @@ namespace ct
                     PropResult r = P_Invalid;
                     CharSet raw;
                     if (ok)
-                        r = property_set(nbuf, nl, vbuf, vl, hasv, raw);
+                        r = property_set(nbuf, nl, vbuf, vl, hasv, raw, smask_);
                     if (r == P_Strings && (!vmode_ || neg))
                         r = P_Invalid;
                     if (r == P_Invalid)
@@ -1696,6 +1787,22 @@ namespace ct
                         refs_.push_back(static_cast<NamedRef &&>(ref));
                         return refs_[refs_.size() - 1].node;
                     }
+                    if (vmode_ && c == 'p')
+                    {
+                        Opnd o;
+                        bool strings;
+                        i_ += 2;
+                        if (!parse_property(false, false, o.set, strings))
+                            return -1;
+                        if (strings)
+                        {
+                            load_strings(o);
+                            return class_node(o);
+                        }
+                        if (icase_)
+                            equiv(true).closure(o.set);
+                        return make_class(o.set);
+                    }
                     bool is_set;
                     std::uint32_t cp = 0;
                     CharSet set;
@@ -1894,7 +2001,7 @@ namespace ct
                         std::uint32_t cp;
                         if (!class_set_char(cp))
                             return false;
-                        cur.push_back(cp);
+                        cur.push_back(fold_cp(cp));
                     }
                     o.set.norm();
                     return true;
@@ -1938,10 +2045,7 @@ namespace ct
                                 if (!parse_property(d == 'P', true, o.set, strings))
                                     return false;
                                 if (strings)
-                                {
-                                    o.mcs = true;
-                                    o.unsup = true;
-                                }
+                                    load_strings(o);
                                 return true;
                             }
                             return escape(true, is_set, dummy, o.set);
@@ -2104,15 +2208,128 @@ namespace ct
                     Opnd o;
                     if (!class_v(o))
                         return -1;
-                    if (o.unsup || !o.strs.empty())
+                    return class_node(o);
+                }
+
+                void load_strings(Opnd &o)
+                {
+                    o.mcs = true;
+                    const std::uint32_t *pool = uni::EmojiTables<>::kPool;
+                    for (std::size_t k = 0; k < uni::kEmojiPoolSize;)
                     {
-                        fail("unsupported");
+                        std::uint32_t h = pool[k];
+                        std::size_t len = h & 0xFF;
+                        if ((h >> 8) & smask_)
+                        {
+                            if (len == 1)
+                                o.set.add(fold_cp(pool[k + 1]), fold_cp(pool[k + 1]));
+                            else
+                            {
+                                Vector<std::uint32_t> str;
+                                for (std::size_t j = 0; j < len; ++j)
+                                    str.push_back(fold_cp(pool[k + 1 + j]));
+                                o.strs.push_back(static_cast<Vector<std::uint32_t> &&>(str));
+                            }
+                        }
+                        k += 1 + len;
+                    }
+                    o.set.norm();
+                }
+
+                struct Trie
+                {
+                    Vector<std::uint32_t> keys;
+                    Vector<int> kids;
+                    bool term;
+                    Trie() : term(false) {}
+                };
+
+                int trie_node(const Vector<Trie> &t, int ti, int depth)
+                {
+                    if (depth > kMaxDepth)
+                    {
+                        fail("Regular expression too complex");
                         return -1;
                     }
+                    const Trie &n = t[static_cast<std::size_t>(ti)];
+                    Vector<int> alts;
+                    for (std::size_t k = 0; k < n.kids.size(); ++k)
+                    {
+                        Vector<int> seq;
+                        seq.push_back(leaf(N_Char, static_cast<std::int32_t>(n.keys[k])));
+                        int cur = n.kids[k];
+                        while (t[static_cast<std::size_t>(cur)].kids.size() == 1 && !t[static_cast<std::size_t>(cur)].term)
+                        {
+                            const Trie &c = t[static_cast<std::size_t>(cur)];
+                            seq.push_back(leaf(N_Char, static_cast<std::int32_t>(c.keys[0])));
+                            cur = c.kids[0];
+                        }
+                        if (!t[static_cast<std::size_t>(cur)].kids.empty())
+                        {
+                            int sub = trie_node(t, cur, depth + 1);
+                            if (sub < 0)
+                                return -1;
+                            seq.push_back(sub);
+                        }
+                        alts.push_back(seq.size() == 1 ? seq[0] : make_list(N_Concat, seq));
+                    }
+                    if (n.term)
+                        alts.push_back(leaf(N_Empty, 0));
+                    return alts.size() == 1 ? alts[0] : make_list(N_Alt, alts);
+                }
+
+                int class_node(Opnd &o)
+                {
                     CharSet set = o.set;
                     if (icase_)
                         equiv(true).closure(set);
-                    return make_class(set);
+                    if (o.strs.empty())
+                        return make_class(set);
+                    Vector<Trie> t;
+                    t.push_back(Trie());
+                    bool has_empty = false;
+                    for (std::size_t k = 0; k < o.strs.size(); ++k)
+                    {
+                        const Vector<std::uint32_t> &str = o.strs[k];
+                        if (str.empty())
+                        {
+                            has_empty = true;
+                            continue;
+                        }
+                        std::size_t cur = 0;
+                        for (std::size_t j = 0; j < str.size(); ++j)
+                        {
+                            std::size_t found = t[cur].keys.size();
+                            for (std::size_t q = 0; q < t[cur].keys.size(); ++q)
+                                if (t[cur].keys[q] == str[j])
+                                {
+                                    found = q;
+                                    break;
+                                }
+                            if (found == t[cur].keys.size())
+                            {
+                                t.push_back(Trie());
+                                int nid = static_cast<int>(t.size()) - 1;
+                                t[cur].keys.push_back(str[j]);
+                                t[cur].kids.push_back(nid);
+                            }
+                            cur = static_cast<std::size_t>(t[cur].kids[found]);
+                        }
+                        t[cur].term = true;
+                    }
+                    Vector<int> alts;
+                    if (!t[0].kids.empty())
+                    {
+                        int tn = trie_node(t, 0, 0);
+                        if (tn < 0)
+                            return -1;
+                        alts.push_back(tn);
+                    }
+                    if (!set.empty() || alts.empty())
+                        alts.push_back(make_class(set));
+                    if (has_empty)
+                        alts.push_back(leaf(N_Empty, 0));
+                    return alts.size() == 1 ? alts[0] : make_list(N_Alt, alts);
                 }
             };
 
@@ -2120,7 +2337,7 @@ namespace ct
             {
             public:
                 Compiler(Program &prog, const Vector<Node> &nodes, unsigned flags)
-                    : prog_(prog), nodes_(nodes), icase_((flags & F_IgnoreCase) != 0), dotall_((flags & F_DotAll) != 0),
+                    : prog_(prog), nodes_(nodes), icase_((flags & F_IgnoreCase) != 0),
                       uni_((flags & (F_Unicode | F_UnicodeSets)) != 0), nsplits_(0)
                 {
                 }
@@ -2171,7 +2388,6 @@ namespace ct
                 Program &prog_;
                 const Vector<Node> &nodes_;
                 bool icase_;
-                bool dotall_;
                 bool uni_;
                 std::size_t nsplits_;
 
@@ -2223,10 +2439,10 @@ namespace ct
                     return false;
                 }
 
-                void gen_char(std::uint32_t cp, bool back)
+                void gen_char(std::uint32_t cp, bool back, bool icase)
                 {
                     std::uint8_t arg = back ? 1 : 0;
-                    if (icase_)
+                    if (icase)
                     {
                         Vector<std::uint32_t> m;
                         equiv(uni_).members(cp, m);
@@ -2265,10 +2481,10 @@ namespace ct
                     case N_Empty:
                         break;
                     case N_Char:
-                        gen_char(static_cast<std::uint32_t>(nd.a), back);
+                        gen_char(static_cast<std::uint32_t>(nd.a), back, (nd.flag & 2) != 0);
                         break;
                     case N_Any:
-                        emit(dotall_ ? Op_Any : Op_AnyNoNL, back ? 1 : 0, 0, 0);
+                        emit((nd.flag & 4) ? Op_Any : Op_AnyNoNL, back ? 1 : 0, 0, 0);
                         break;
                     case N_Class:
                         emit(Op_Class, back ? 1 : 0, nd.a, 0);
@@ -2313,10 +2529,10 @@ namespace ct
                         break;
                     case N_Backref:
                         prog_.memo_ok = false;
-                        emit(Op_Backref, static_cast<std::uint8_t>((back ? 1 : 0) | (icase_ ? 2 : 0)), nd.a, 0);
+                        emit(Op_Backref, static_cast<std::uint8_t>((back ? 1 : 0) | ((nd.flag & 2) ? 2 : 0)), nd.a, 0);
                         break;
                     case N_Assert:
-                        emit(Op_Assert, 0, nd.a, 0);
+                        emit(Op_Assert, 0, (uni_ && (nd.flag & 2) && (nd.a == As_WordB || nd.a == As_NotWordB)) ? nd.a + 2 : nd.a, 0);
                         break;
                     case N_Look:
                     {
@@ -2423,7 +2639,7 @@ namespace ct
                     {
                     case N_Char:
                     {
-                        if (icase_)
+                        if (nd.flag & 2)
                         {
                             Vector<std::uint32_t> m;
                             equiv(uni_).members(static_cast<std::uint32_t>(nd.a), m);
@@ -2520,7 +2736,7 @@ namespace ct
 
                 Runner(const Program &prog, const Unit *s, std::size_t n, std::size_t max_steps, std::size_t max_stack)
                     : prog_(prog), s_(s), n_(static_cast<std::uint32_t>(n)), unicode_(prog.unicode && kWide),
-                      wordx_(prog.unicode && prog.icase), steps_(0), max_steps_(max_steps), max_stack_(max_stack),
+                      steps_(0), max_steps_(max_steps), max_stack_(max_stack),
                       memo_ready_(false), memo_on_(false), stride_(n + 1), threshold_(0), sc_(pick_scratch(own_)),
                       caps_(sc_->caps), cnt_(sc_->cnt), start_(sc_->start), stack_(sc_->stack)
                 {
@@ -2748,7 +2964,6 @@ namespace ct
                 const Unit *s_;
                 std::uint32_t n_;
                 bool unicode_;
-                bool wordx_;
                 std::size_t steps_;
                 std::size_t max_steps_;
                 std::size_t max_stack_;
@@ -2865,9 +3080,9 @@ namespace ct
                     return true;
                 }
 
-                bool word(std::uint32_t c) const noexcept
+                static bool word(std::uint32_t c, bool x) noexcept
                 {
-                    return c < 128 ? is_ascii_word(c) : (wordx_ && (c == 0x17F || c == 0x212A));
+                    return c < 128 ? is_ascii_word(c) : (x && (c == 0x17F || c == 0x212A));
                 }
 
                 bool check_assert(std::int32_t kind, std::uint32_t pos) const noexcept
@@ -2884,9 +3099,10 @@ namespace ct
                         return pos == n_ || is_line_term(s_[pos]);
                     default:
                     {
-                        bool a = pos > 0 && word(s_[pos - 1]);
-                        bool b = pos < n_ && word(s_[pos]);
-                        return (a != b) == (kind == As_WordB);
+                        bool x = kind >= As_WordBX;
+                        bool a = pos > 0 && word(s_[pos - 1], x);
+                        bool b = pos < n_ && word(s_[pos], x);
+                        return (a != b) == ((kind & 1) == (As_WordB & 1));
                     }
                     }
                 }

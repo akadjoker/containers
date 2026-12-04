@@ -251,6 +251,13 @@ calls `stop()`. Alternatively, call `poll(timeout_ms)` from an existing game
 or editor loop. Route handlers currently run in the polling thread, so long
 jobs should be handed to an application worker pool.
 
+A request body over the parser's limit (8 MiB by default) is answered `413 Payload Too Large`,
+with the limit in the text body, and the rest of what the client sends is read and dropped
+(up to 64 MiB) before the connection closes, so the client reads the answer instead of a reset.
+`server.on_error([](int status, ct::StringView why, ct::HttpResponse &r) { ... })` words that
+answer (a JSON-RPC server, for example, puts its own error object in it). Other malformed input
+is a bare `400 Bad Request`.
+
 ## Threads
 
 `thread.hpp` wraps pthreads on POSIX (Linux, macOS, Android, Emscripten with

@@ -152,7 +152,7 @@ namespace ct
         static constexpr std::size_t kMaxChunkLine = 1024;
         explicit HttpParser(std::size_t max_body = kMaxBody, std::size_t max_headers = kMaxHeaders)
             : max_body_(max_body), max_headers_(max_headers), state_(NeedMore), consumed_(0), error_(nullptr),
-              head_response_(false), head_done_(false), blank_scan_(0), chunk_at_(0) {}
+              head_response_(false), too_large_(false), head_done_(false), blank_scan_(0), chunk_at_(0) {}
         void expect_head_response(bool enabled) noexcept { head_response_ = enabled; }
         State feed(const char *p, std::size_t n, HttpRequest &out) { if (!append(p, n)) return state_; return request(out); }
         State feed(const char *p, std::size_t n, HttpResponse &out) { if (!append(p, n)) return state_; return response(out, false); }
@@ -162,17 +162,21 @@ namespace ct
             if (state_ == Done && consumed_ <= data_.size()) data_.erase(0, consumed_);
             else if (state_ == Error) data_.clear();
             else if (head_done_ && head_.chunked && !decoded_.empty()) restore_decoded_chunks();
-            state_ = NeedMore; consumed_ = 0; error_ = nullptr;
+            state_ = NeedMore; consumed_ = 0; error_ = nullptr; too_large_ = false;
             head_done_ = false; blank_scan_ = 0; chunk_at_ = 0; decoded_.clear();
             request_ = HttpRequest(); response_ = HttpResponse();
         }
         State state() const noexcept { return state_; }
         const char *error() const noexcept { return error_; }
+        /* True when the error is that the message or its body is over the limit (a server answers 413). */
+        bool body_too_large() const noexcept { return state_ == Error && too_large_; }
+        std::size_t max_body() const noexcept { return max_body_; }
         std::size_t buffered() const noexcept { return data_.size(); }
         std::size_t consumed() const noexcept { return consumed_; }
     private:
         struct Head { std::size_t body, length; bool chunked, has_length; };
         bool fail(const char *s) { state_ = Error; error_ = s; return false; }
+        bool too_large(const char *s) { too_large_ = true; return fail(s); }
         void compact_chunks()
         {
             if (chunk_at_ <= head_.body) return;
@@ -196,7 +200,7 @@ namespace ct
             if (state_ == Error) return false;
             if (state_ == Done) return fail("HTTP message already complete; call reset()");
             if (n && !p) return fail("null HTTP input");
-            if (n > max_headers_ + max_body_ || data_.size() > max_headers_ + max_body_ - n) return fail("HTTP message exceeds limit");
+            if (n > max_headers_ + max_body_ || data_.size() > max_headers_ + max_body_ - n) return too_large("HTTP message exceeds limit");
             data_.append(p, n); return true;
         }
         std::size_t crlf(std::size_t at) const noexcept
@@ -246,7 +250,7 @@ namespace ct
                     {
                         if (value[i] < '0' || value[i] > '9') return fail("invalid Content-Length");
                         std::size_t d = static_cast<std::size_t>(value[i] - '0');
-                        if (d > max_body_ || head.length > (max_body_ - d) / 10) return fail("HTTP body exceeds limit");
+                        if (d > max_body_ || head.length > (max_body_ - d) / 10) return too_large("HTTP body exceeds limit");
                         head.length = head.length * 10 + d;
                     }
                 }
@@ -283,7 +287,7 @@ namespace ct
                 {
                     char c = data_[i]; unsigned d;
                     if (c >= '0' && c <= '9') d = c - '0'; else if (c >= 'a' && c <= 'f') d = c - 'a' + 10; else if (c >= 'A' && c <= 'F') d = c - 'A' + 10; else return fail("invalid chunk size"), Error;
-                    if (d > max_body_ || size > (max_body_ - d) / 16) return fail("HTTP body exceeds limit"), Error;
+                    if (d > max_body_ || size > (max_body_ - d) / 16) return too_large("HTTP body exceeds limit"), Error;
                     size = size * 16 + d;
                     ++digits;
                 }
@@ -295,7 +299,7 @@ namespace ct
                     if (data_[at] != '\r' || data_[at + 1] != '\n') return fail("chunk trailers are not supported"), Error;
                     out = detail::move(decoded_); decoded_.clear(); consumed_ = at + 2; state_ = Done; return Done;
                 }
-                if (decoded_.size() > max_body_ - size) return fail("HTTP body exceeds limit"), Error;
+                if (decoded_.size() > max_body_ - size) return too_large("HTTP body exceeds limit"), Error;
                 if (data_.size() < at + size + 2) { compact_chunks(); return NeedMore; }
                 if (data_[at + size] != '\r' || data_[at + size + 1] != '\n') return fail("malformed HTTP chunk"), Error;
                 decoded_.append(data_.data() + at, size);
@@ -342,12 +346,12 @@ namespace ct
             {
                 if (!eof) return NeedMore;
                 const std::size_t length = data_.size() - head_.body;
-                if (length > max_body_) return fail("HTTP body exceeds limit"), Error;
+                if (length > max_body_) return too_large("HTTP body exceeds limit"), Error;
                 response_.body.assign(data_.data() + head_.body, length); consumed_ = data_.size(); state_ = Done; out = detail::move(response_); return Done;
             }
             State result = body(response_.body); if (result == Done) out = detail::move(response_); return result;
         }
-        String data_; std::size_t max_body_, max_headers_; State state_; std::size_t consumed_; const char *error_; bool head_response_;
+        String data_; std::size_t max_body_, max_headers_; State state_; std::size_t consumed_; const char *error_; bool head_response_; bool too_large_;
         bool head_done_; std::size_t blank_scan_; Head head_; std::size_t chunk_at_; String decoded_; HttpRequest request_; HttpResponse response_;
     };
 }

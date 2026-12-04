@@ -12,6 +12,11 @@ namespace ct
     {
     public:
         using Handler = Function<void(const HttpRequest &, HttpResponse &)>;
+        /* Fills the answer to a request the server refuses before any route sees it: status 413 when the body is over the
+           parser's limit (why says the limit). The response comes with status and a text body; the handler may change both. */
+        using ErrorHandler = Function<void(int status, StringView why, HttpResponse &)>;
+        /* After a 413 the rest of the body is read and dropped, up to this many bytes, so the client gets the answer and not a reset. */
+        enum : std::size_t { kMaxDrain = 64u * 1024u * 1024u };
 
         enum : unsigned { kDefaultMaxConnections = 1024, kDefaultIdleTimeoutMs = 30000 };
         explicit HttpServer(unsigned max_connections = kDefaultMaxConnections) noexcept
@@ -30,6 +35,8 @@ namespace ct
         {
             routes_.push_back(Route{String(method), String(pattern), detail::move(handler)});
         }
+
+        void on_error(ErrorHandler handler) { error_handler_ = detail::move(handler); }
 
         void serve_files(StringView url_prefix, StringView directory)
         {
@@ -104,6 +111,8 @@ namespace ct
             HttpParser parser;
             String output;
             bool close_after = false;
+            bool draining = false; /* answered and closing: what the client still sends is read and dropped */
+            std::size_t drained = 0;
             std::uint64_t last_activity = 0;
         };
 
@@ -162,9 +171,15 @@ namespace ct
                 long count = connection.stream.recv(buffer, sizeof(buffer));
                 if (count == 0) return false;
                 if (count < 0) return connection.stream.would_block();
+                if (connection.draining)
+                {
+                    connection.drained += static_cast<std::size_t>(count);
+                    if (connection.drained > kMaxDrain) return false;
+                    continue;
+                }
                 HttpRequest request;
                 HttpParser::State state = connection.parser.feed(buffer, static_cast<std::size_t>(count), request);
-                if (state == HttpParser::Error) bad_request(connection);
+                if (state == HttpParser::Error) refuse(connection);
                 else if (state == HttpParser::Done) prepare_response(connection, request);
                 if (state != HttpParser::NeedMore) break;
             }
@@ -178,13 +193,36 @@ namespace ct
             if (!count) return false;
             connection.output.erase(0, static_cast<std::size_t>(count));
             if (!connection.output.empty()) return true;
-            if (connection.close_after) return false;
+            if (connection.close_after)
+            {
+                /* the answer is out: say no more will come, and read until the client closes (or the drain limit) */
+                if (!connection.draining) return false;
+                connection.stream.shutdown_write();
+                return true;
+            }
             connection.parser.reset();
             HttpRequest next;
             HttpParser::State state = connection.parser.feed(nullptr, 0, next);
             if (state == HttpParser::Done) prepare_response(connection, next);
-            else if (state == HttpParser::Error) bad_request(connection);
+            else if (state == HttpParser::Error) refuse(connection);
             return true;
+        }
+
+        /* The parser gave up: a body over the limit is a 413 that says the limit (the error handler may word it), after which
+           the rest of the request is drained; anything else is a bare 400. */
+        void refuse(Connection &connection)
+        {
+            if (!connection.parser.body_too_large()) { bad_request(connection); return; }
+            String why("the request body is over the limit of ");
+            why.append(String::number(static_cast<unsigned long long>(connection.parser.max_body()))).append(" bytes");
+            HttpResponse response;
+            response.status = 413;
+            response.text(String("Payload Too Large: ").append(why));
+            if (error_handler_) error_handler_(413, why, response);
+            if (!wire_safe(response)) { bad_request(connection); return; }
+            connection.close_after = true;
+            connection.draining = true;
+            write_head(connection, response, false);
         }
 
         static void bad_request(Connection &connection)
@@ -230,6 +268,11 @@ namespace ct
                 response.text("Internal Server Error");
                 connection.close_after = true;
             }
+            write_head(connection, response, is_head);
+        }
+
+        static void write_head(Connection &connection, HttpResponse &response, bool is_head)
+        {
             const bool status_without_body = (response.status >= 100 && response.status < 200) || response.status == 204 || response.status == 304;
             if (!status_without_body && response.header("Content-Length").empty()) response.set("Content-Length", String::number(static_cast<unsigned long long>(response.body.size())));
             response.set("Connection", connection.close_after ? StringView("close") : StringView("keep-alive"));
@@ -316,6 +359,7 @@ namespace ct
         Vector<Connection> connections_;
         Vector<Route> routes_;
         Vector<StaticDir> static_dirs_;
+        ErrorHandler error_handler_;
         Atomic<int> running_;
         unsigned accept_backoff_;
         unsigned max_connections_;

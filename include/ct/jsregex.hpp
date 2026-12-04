@@ -701,6 +701,22 @@ namespace ct
                 {
                     prescan();
                     root_ = parse_alt();
+                    if (needs_reparse_)
+                    {
+                        named_state_ = new NamedState();
+                        named_state_->group_paths.push_back(Vector<Branch>());
+                        prog_.names.clear();
+                        prog_.names.push_back(String());
+                        prog_.classes.clear();
+                        nodes_.clear();
+                        refs_.clear();
+                        i_ = 0;
+                        depth_ = 0;
+                        ngroups_ = 0;
+                        err_ = nullptr;
+                        err_off_ = 0;
+                        root_ = parse_alt();
+                    }
                     if (err_)
                         return false;
                     if (i_ < n_)
@@ -711,15 +727,20 @@ namespace ct
                     for (std::size_t k = 0; k < refs_.size(); ++k)
                     {
                         int found = -1;
+                        int count = 0;
                         for (std::size_t g = 1; g < prog_.names.size(); ++g)
                             if (StringView(prog_.names[g]) == StringView(refs_[k].name))
+                            {
                                 found = static_cast<int>(g);
+                                ++count;
+                            }
                         if (found < 0)
                         {
                             fail("Invalid named capture referenced");
                             return false;
                         }
                         nodes_[static_cast<std::size_t>(refs_[k].node)].a = found;
+                        nodes_[static_cast<std::size_t>(refs_[k].node)].b = count > 1;
                     }
                     prog_.ngroups = static_cast<std::size_t>(ngroups_);
                     return true;
@@ -728,12 +749,26 @@ namespace ct
                 int root() const noexcept { return root_; }
                 const char *error() const noexcept { return err_; }
                 std::size_t error_offset() const noexcept { return err_off_; }
+                ~Parser() { delete named_state_; }
 
             private:
                 struct NamedRef
                 {
                     int node;
                     String name;
+                };
+
+                struct Branch
+                {
+                    int id;
+                    int alternative;
+                };
+
+                struct NamedState
+                {
+                    Vector<Branch> path;
+                    Vector<Vector<Branch>> group_paths;
+                    int next_branch = 0;
                 };
 
                 struct Atom
@@ -772,6 +807,8 @@ namespace ct
                 bool has_named_;
                 int root_;
                 Vector<NamedRef> refs_;
+                NamedState *named_state_ = nullptr;
+                bool needs_reparse_ = false;
 
                 void fail(const char *msg)
                 {
@@ -964,6 +1001,8 @@ namespace ct
                         return -1;
                     }
                     Vector<int> alts;
+                    if (named_state_)
+                        named_state_->path.push_back(Branch{named_state_->next_branch++, 0});
                     for (;;)
                     {
                         int c = parse_concat();
@@ -973,11 +1012,15 @@ namespace ct
                         if (i_ < n_ && p_[i_] == '|')
                         {
                             ++i_;
+                            if (named_state_)
+                                ++named_state_->path.back().alternative;
                             continue;
                         }
                         break;
                     }
                     --depth_;
+                    if (named_state_)
+                        named_state_->path.pop_back();
                     if (alts.size() == 1)
                         return alts[0];
                     return make_list(N_Alt, alts);
@@ -1213,11 +1256,27 @@ namespace ct
                             for (std::size_t g = 1; g < prog_.names.size(); ++g)
                                 if (StringView(prog_.names[g]) == StringView(name))
                                 {
-                                    fail("Duplicate capture group name");
-                                    return -1;
+                                    if (!named_state_)
+                                    {
+                                        needs_reparse_ = true;
+                                        fail("Duplicate capture group name");
+                                        return -1;
+                                    }
+                                    bool disjoint = false;
+                                    for (std::size_t branch = 0; branch < named_state_->path.size(); ++branch)
+                                        for (std::size_t previous = 0; previous < named_state_->group_paths[g].size(); ++previous)
+                                            if (named_state_->path[branch].id == named_state_->group_paths[g][previous].id && named_state_->path[branch].alternative != named_state_->group_paths[g][previous].alternative)
+                                                disjoint = true;
+                                    if (!disjoint)
+                                    {
+                                        fail("Duplicate capture group name");
+                                        return -1;
+                                    }
                                 }
                             idx = ++ngroups_;
                             prog_.names.push_back(static_cast<String &&>(name));
+                            if (named_state_)
+                                named_state_->group_paths.push_back(named_state_->path);
                         }
                         else if (c == '-' || c == 'i' || c == 'm' || c == 's')
                         {
@@ -1252,6 +1311,8 @@ namespace ct
                     {
                         idx = ++ngroups_;
                         prog_.names.push_back(String());
+                        if (named_state_)
+                            named_state_->group_paths.push_back(Vector<Branch>());
                     }
                     int body = parse_alt();
                     if (err_)
@@ -2529,7 +2590,7 @@ namespace ct
                         break;
                     case N_Backref:
                         prog_.memo_ok = false;
-                        emit(Op_Backref, static_cast<std::uint8_t>((back ? 1 : 0) | ((nd.flag & 2) ? 2 : 0)), nd.a, 0);
+                        emit(Op_Backref, static_cast<std::uint8_t>((back ? 1 : 0) | ((nd.flag & 2) ? 2 : 0)), nd.a, nd.b);
                         break;
                     case N_Assert:
                         emit(Op_Assert, 0, (uni_ && (nd.flag & 2) && (nd.a == As_WordB || nd.a == As_NotWordB)) ? nd.a + 2 : nd.a, 0);
@@ -3109,8 +3170,16 @@ namespace ct
 
                 bool backref(const Inst &in, std::uint32_t &pos) const noexcept
                 {
-                    std::uint32_t a = caps_[static_cast<std::size_t>(in.x) * 2];
-                    std::uint32_t b = caps_[static_cast<std::size_t>(in.x) * 2 + 1];
+                    std::size_t group = static_cast<std::size_t>(in.x);
+                    if (in.y)
+                        for (std::size_t g = 1; g < prog_.names.size(); ++g)
+                            if (StringView(prog_.names[g]) == StringView(prog_.names[group]) && caps_[g * 2] != kNone && caps_[g * 2 + 1] != kNone)
+                            {
+                                group = g;
+                                break;
+                            }
+                    std::uint32_t a = caps_[group * 2];
+                    std::uint32_t b = caps_[group * 2 + 1];
                     if (a == kNone || b == kNone)
                         return true;
                     std::uint32_t len = b - a;

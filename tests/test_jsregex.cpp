@@ -85,11 +85,21 @@ namespace
         {
             if (re.group_name(g).size() == 0)
                 continue;
+            bool seen = false;
+            for (std::size_t earlier = 1; earlier < g; ++earlier)
+                if (re.group_name(earlier) == re.group_name(g))
+                    seen = true;
+            if (seen)
+                continue;
+            std::size_t selected = g;
+            for (std::size_t later = g + 1; later <= re.group_count(); ++later)
+                if (re.group_name(later) == re.group_name(g) && caps.matched(later))
+                    selected = later;
             out += named ? "," : ",\"g\":{";
             named = true;
             json_string(out, re.group_name(g));
             out += ':';
-            span(out, caps, g);
+            span(out, caps, selected);
         }
         if (named)
             out += '}';
@@ -237,6 +247,30 @@ TEST(JsRegex, Api)
     EXPECT_TRUE(c.matched(3));
     EXPECT_EQ(re.exec(reinterpret_cast<const unsigned char *>(t), std::strlen(t), 99, false, c), JsRegex::NoMatch);
     EXPECT_EQ(re.exec(reinterpret_cast<const unsigned char *>(t), std::strlen(t), 4, true, c), JsRegex::NoMatch);
+}
+
+TEST(JsRegex, DuplicateNames)
+{
+    JsRegex::Error err;
+    JsRegex re = JsRegex::compile(StringView("(?:(?<x>a)|(?<x>b))\\k<x>"), 0, &err);
+    ASSERT_TRUE(re.valid());
+    JsCaptures captures;
+    const unsigned char *text = reinterpret_cast<const unsigned char *>("bb");
+    ASSERT_EQ(re.exec(text, 2, 0, false, captures), JsRegex::Matched);
+    EXPECT_EQ(captures.end(), 2u);
+    EXPECT_FALSE(captures.matched(1));
+    EXPECT_TRUE(captures.matched(2));
+    re = JsRegex::compile(StringView("(?<x>a)(?<x>b)"), 0, &err);
+    EXPECT_FALSE(re.valid());
+    re = JsRegex::compile(StringView("(?:(?<x>a)|b)(?<x>c)"), 0, &err);
+    EXPECT_FALSE(re.valid());
+    re = JsRegex::compile(StringView("(?<x>a)|(?:(?<x>b)|(?<x>c))"), 0, &err);
+    EXPECT_TRUE(re.valid());
+    re = JsRegex::compile(StringView("(?i:(?<x>a)|(?<\\u0078>b))\\k<x>"), 0, &err);
+    ASSERT_TRUE(re.valid());
+    const unsigned char *upper = reinterpret_cast<const unsigned char *>("BB");
+    ASSERT_EQ(re.exec(upper, 2, 0, false, captures), JsRegex::Matched);
+    EXPECT_EQ(captures.end(), 2u);
 }
 
 TEST(JsRegex, Utf8Pattern)

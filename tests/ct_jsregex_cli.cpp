@@ -132,11 +132,21 @@ int main(int argc, char **argv)
             {
                 if (re.group_name(g).size() == 0)
                     continue;
+                bool seen = false;
+                for (std::size_t earlier = 1; earlier < g; ++earlier)
+                    if (re.group_name(earlier) == re.group_name(g))
+                        seen = true;
+                if (seen)
+                    continue;
+                std::size_t selected = g;
+                for (std::size_t later = g + 1; later <= re.group_count(); ++later)
+                    if (re.group_name(later) == re.group_name(g) && caps.matched(later))
+                        selected = later;
                 std::printf(named ? "," : ",\"g\":{");
                 named = true;
                 json_string(re.group_name(g));
                 std::putchar(':');
-                span(caps, g);
+                span(caps, selected);
             }
             if (named)
                 std::putchar('}');

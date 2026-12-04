@@ -268,6 +268,49 @@ TEST(HttpServer, HeadUsesGetRoutesWithoutBodyAndBadInputGets400)
     server.stop(); loop.join();
 }
 
+TEST(HttpServer, BodyOverTheLimitGets413ThatSaysTheLimitAndTheRestIsDrained)
+{
+    ct::Address address; ASSERT_TRUE(ct::Address::parse("127.0.0.1", 0, address));
+    ct::HttpServer server;
+    server.route("POST", "/in", [](const ct::HttpRequest &request, ct::HttpResponse &response) { response.text(ct::String::number(static_cast<unsigned long long>(request.body.size()))); });
+    ct::NetError error = {"", 0};
+    if (!server.listen(address, &error)) GTEST_SKIP() << "HTTP server test port unavailable";
+    address = server.local_address();
+    std::thread loop([&] { server.run(); });
+    /* 20 MB with Content-Length: the answer comes whole (no reset while the client still sends) and says the limit */
+    const std::size_t big = 20u * 1024u * 1024u;
+    ct::String request("POST /in HTTP/1.1\r\nHost: x\r\nContent-Length: ");
+    request.append(ct::String::number(static_cast<unsigned long long>(big))).append("\r\n\r\n");
+    request.append(big, 'a');
+    ct::String reply = raw_exchange(address, request);
+    EXPECT_TRUE(reply.starts_with("HTTP/1.1 413 Payload Too Large\r\n")) << reply.c_str();
+    EXPECT_TRUE(reply.contains("over the limit of 8388608 bytes")) << reply.c_str();
+    EXPECT_TRUE(reply.contains("Connection: close")) << reply.c_str();
+    /* the same over chunks */
+    ct::String chunked("POST /in HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (int i = 0; i < 10; i++) chunked.append("100000\r\n").append(0x100000u, 'b').append("\r\n");
+    chunked.append("0\r\n\r\n");
+    reply = raw_exchange(address, chunked);
+    EXPECT_TRUE(reply.starts_with("HTTP/1.1 413 ")) << reply.c_str();
+    /* the error handler words it (a JSON-RPC server answers JSON) */
+    server.on_error([](int status, ct::StringView why, ct::HttpResponse &response) {
+        EXPECT_EQ(status, 413);
+        ct::String body("{\"error\":\"");
+        body.append(why.data(), why.size()).append("\"}");
+        response.json(body);
+    });
+    reply = raw_exchange(address, request);
+    EXPECT_TRUE(reply.starts_with("HTTP/1.1 413 ")) << reply.c_str();
+    EXPECT_TRUE(reply.contains("Content-Type: application/json")) << reply.c_str();
+    EXPECT_TRUE(reply.ends_with("{\"error\":\"the request body is over the limit of 8388608 bytes\"}")) << reply.c_str();
+    /* a body under the limit still works, and other bad input is still a bare 400 */
+    reply = raw_exchange(address, "POST /in HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc");
+    EXPECT_TRUE(reply.starts_with("HTTP/1.1 200 ") && reply.ends_with("\r\n\r\n3")) << reply.c_str();
+    reply = raw_exchange(address, "GET / HTTP/1.1\r\nBroken header\r\n\r\n");
+    EXPECT_TRUE(reply.starts_with("HTTP/1.1 400 ")) << reply.c_str();
+    server.stop(); loop.join();
+}
+
 #if !defined(_WIN32)
 TEST(HttpServer, StaticFilesUseDecodedPathsAndStayInsideTheDirectory)
 {

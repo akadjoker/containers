@@ -2771,6 +2771,8 @@ namespace ct
                 std::int32_t pc;
                 std::uint32_t pos;
                 std::uint32_t val;
+                Frame() = default;
+                Frame(std::uint32_t k, std::int32_t c, std::uint32_t p, std::uint32_t v) noexcept : kind(k), pc(c), pos(p), val(v) {}
             };
 
             struct RunnerScratch
@@ -2928,8 +2930,19 @@ namespace ct
                             else
                             {
                                 std::uint32_t minpos = p;
-                                while ((ri.max < 0 || c < static_cast<std::uint32_t>(ri.max)) && take(body, p))
-                                    ++c;
+                                if (!(body.arg & 1) && !(kWide && unicode_))
+                                {
+                                    std::uint32_t room = n_ - p;
+                                    if (ri.max >= 0 && static_cast<std::uint32_t>(ri.max) - c < room)
+                                        room = static_cast<std::uint32_t>(ri.max) - c;
+                                    p = skip_while(body, p, p + room);
+                                    c += p - minpos;
+                                }
+                                else
+                                {
+                                    while ((ri.max < 0 || c < static_cast<std::uint32_t>(ri.max)) && take(body, p))
+                                        ++c;
+                                }
                                 steps_ += c;
                                 if (steps_ > max_steps_)
                                     return 2;
@@ -3057,12 +3070,7 @@ namespace ct
 
                 void push(std::uint32_t kind, std::int32_t pc, std::uint32_t pos, std::uint32_t val)
                 {
-                    Frame f;
-                    f.kind = kind;
-                    f.pc = pc;
-                    f.pos = pos;
-                    f.val = val;
-                    stack_.push_back(f);
+                    stack_.emplace_back(kind, pc, pos, val); // (in place: copying a Frame just written field by field stalls on the store)
                 }
 
                 void reset_caps(std::int32_t glo, std::int32_t ghi)
@@ -3120,6 +3128,39 @@ namespace ct
                         return true;
                     default:
                         return !is_line_term(cp);
+                    }
+                }
+
+                /* a greedy run of one unit each, forward: what the body takes is decided once, not per character. As the skip
+                ** bytecodes of V8's regexp interpreter (regexp-interpreter.cc, SKIP_UNTIL_BIT_IN_TABLE and its family) */
+                std::uint32_t skip_while(const Inst &in, std::uint32_t p, std::uint32_t end) const noexcept
+                {
+                    const Unit *const s = s_;
+                    switch (in.op)
+                    {
+                    case Op_Class:
+                    {
+                        const ClassSet &cs = prog_.classes[static_cast<std::size_t>(in.x)];
+                        const std::uint32_t *const bits = cs.bits;
+                        for (; p < end; ++p)
+                        {
+                            const std::uint32_t cp = s[p];
+                            if (kWide && cp >= 256)
+                            {
+                                if (!cs.contains(cp))
+                                    break;
+                            }
+                            else if (!((bits[cp >> 5] >> (cp & 31)) & 1u))
+                                break;
+                        }
+                        return p;
+                    }
+                    case Op_Any:
+                        return end;
+                    default:
+                        while (p < end && test(in, s[p]))
+                            ++p;
+                        return p;
                     }
                 }
 

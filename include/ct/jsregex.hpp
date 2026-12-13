@@ -2866,8 +2866,30 @@ namespace ct
                         switch (in.op)
                         {
                         case Op_Char:
-                        case Op_Char2:
                         case Op_Class:
+                            if (!(in.arg & 1) && !(kWide && unicode_)) /* forward, a unit a character: nearly all there is */
+                            {
+                                if (pos < n_)
+                                {
+                                    const std::uint32_t cp = s_[pos];
+                                    const bool hit = in.op == Op_Char ? cp == static_cast<std::uint32_t>(in.x)
+                                                                      : prog_.classes[static_cast<std::size_t>(in.x)].contains(cp);
+                                    if (hit)
+                                    {
+                                        ++pos;
+                                        ++pc;
+                                        continue;
+                                    }
+                                }
+                                break;
+                            }
+                            if (take(in, pos))
+                            {
+                                ++pc;
+                                continue;
+                            }
+                            break;
+                        case Op_Char2:
                         case Op_Any:
                         case Op_AnyNoNL:
                             if (take(in, pos))
@@ -3557,7 +3579,20 @@ namespace ct
         using namespace detail::jsre;
         if (!valid_)
             detail::fatal("ct::JsRegex::exec: regex invalido");
-        refill<std::size_t>(out.spans, (prog_.ngroups + 1) * 2, JsCaptures::npos);
+        /* every span is written on a match, and every one is npos without */
+        const std::size_t nspans = (prog_.ngroups + 1) * 2;
+        if (out.spans.size() != nspans)
+            refill<std::size_t>(out.spans, nspans, JsCaptures::npos);
+        struct Blank
+        {
+            JsCaptures *out;
+            std::size_t n;
+            ~Blank()
+            {
+                if (out)
+                    refill<std::size_t>(out->spans, n, JsCaptures::npos);
+            }
+        } blank = {&out, nspans};
         if (start > n)
             return NoMatch;
         if (n >= 0xFFFFFFFFu)
@@ -3582,6 +3617,7 @@ namespace ct
                     const Vector<std::uint32_t> &c = runner.caps();
                     for (std::size_t k = 0; k < c.size(); ++k)
                         out.spans[k] = c[k] == kNone ? static_cast<std::size_t>(JsCaptures::npos) : static_cast<std::size_t>(c[k]);
+                    blank.out = nullptr;
                     return Matched;
                 }
                 if (st == 2)

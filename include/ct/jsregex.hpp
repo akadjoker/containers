@@ -2790,6 +2790,26 @@ namespace ct
                 return sc;
             }
 
+            /* n times v, in the room it has: the same pattern comes again and again with the same counts */
+            template <typename T>
+            inline void refill(Vector<T> &v, std::size_t n, T x)
+            {
+                if (v.size() != n)
+                {
+                    v.clear();
+                    v.resize(n, x);
+                    return;
+                }
+                T *p = v.data();
+                for (std::size_t k = 0; k < n; ++k)
+                {
+                    p[k] = x;
+#if defined(__GNUC__)
+                    __asm__("" : "+r"(k)); /* (a handful: not worth the call the compiler would make of it) */
+#endif
+                }
+            }
+
             template <typename Unit>
             class Runner
             {
@@ -2803,13 +2823,12 @@ namespace ct
                       memo_ready_(false), memo_on_(false), stride_(n + 1), threshold_(0), sc_(pick_scratch(own_)),
                       caps_(sc_->caps), cnt_(sc_->cnt), start_(sc_->start), stack_(sc_->stack)
                 {
-                    caps_.clear();
-                    cnt_.clear();
-                    start_.clear();
-                    caps_.resize((prog.ngroups + 1) * 2, kNone);
-                    cnt_.resize(prog.reps.size(), 0);
-                    start_.resize(prog.reps.size(), kNone);
-                    stack_.reserve(64);
+                    if (caps_.size() != (prog.ngroups + 1) * 2) /* (run fills them) */
+                        refill<std::uint32_t>(caps_, (prog.ngroups + 1) * 2, kNone);
+                    refill<std::uint32_t>(cnt_, prog.reps.size(), 0);
+                    refill<std::uint32_t>(start_, prog.reps.size(), kNone);
+                    if (stack_.capacity() < 64)
+                        stack_.reserve(64);
                     if (prog.memo_ok && prog.nsplits > 0)
                     {
                         std::size_t bits = prog.nsplits * stride_;
@@ -2836,8 +2855,7 @@ namespace ct
                 int run(std::size_t start)
                 {
                     stack_.clear();
-                    for (std::size_t k = 0; k < caps_.size(); ++k)
-                        caps_[k] = kNone;
+                    refill<std::uint32_t>(caps_, caps_.size(), kNone);
                     const Inst *code = prog_.code.data();
                     std::int32_t pc = 0;
                     std::uint32_t pos = static_cast<std::uint32_t>(start);
@@ -2879,7 +2897,8 @@ namespace ct
                             pc = in.x;
                             continue;
                         case Op_Save:
-                            push(Fr_UndoCap, in.x, 0, caps_[static_cast<std::size_t>(in.x)]);
+                            if (!stack_.empty()) /* with no choice to go back to, a failure is the end of this start */
+                                push(Fr_UndoCap, in.x, 0, caps_[static_cast<std::size_t>(in.x)]);
                             caps_[static_cast<std::size_t>(in.x)] = pos;
                             ++pc;
                             continue;
@@ -3538,8 +3557,7 @@ namespace ct
         using namespace detail::jsre;
         if (!valid_)
             detail::fatal("ct::JsRegex::exec: regex invalido");
-        out.spans.clear();
-        out.spans.resize((prog_.ngroups + 1) * 2, JsCaptures::npos);
+        refill<std::size_t>(out.spans, (prog_.ngroups + 1) * 2, JsCaptures::npos);
         if (start > n)
             return NoMatch;
         if (n >= 0xFFFFFFFFu)

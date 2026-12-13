@@ -341,6 +341,8 @@ namespace ct
                 active_ = &openssl_;
             }
         }
+        // A backend of the host (kept by the caller, longer than this object): TlsConfig::library names this object.
+        explicit TlsLibrary(detail::TlsBackend *backend) : active_(backend) {}
         TlsLibrary(const TlsLibrary &) = delete;
         TlsLibrary &operator=(const TlsLibrary &) = delete;
 

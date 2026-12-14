@@ -2884,10 +2884,15 @@ namespace ct
 
                 const Vector<std::uint32_t> &caps() const noexcept { return caps_; }
 
-                bool refuses(const Inst &in, std::uint32_t pos) const
+                /* a letter in one case (Op_Char) or in both (Op_Char2), read forward and a unit long */
+                bool letter(const Inst &in) const noexcept { return in.op <= Op_Char2 && !(in.arg & 1) && !(kWide && unicode_); }
+
+                static bool is_letter(const Inst &in, std::uint32_t c) noexcept
                 {
-                    return in.op == Op_Char && !(in.arg & 1) && !(kWide && unicode_) && (pos >= n_ || s_[pos] != static_cast<std::uint32_t>(in.x));
+                    return c == static_cast<std::uint32_t>(in.x) || (in.op == Op_Char2 && c == static_cast<std::uint32_t>(in.y));
                 }
+
+                bool refuses(const Inst &in, std::uint32_t pos) const { return letter(in) && (pos >= n_ || !is_letter(in, s_[pos])); }
 
                 /* the character that has to come where the code at pc goes on, after the marks of groups, or null: any may */
                 const Inst *must_be(std::int32_t pc) const
@@ -2895,7 +2900,7 @@ namespace ct
                     const Inst *in = prog_.code.data() + pc;
                     while (in->op == Op_Save)
                         ++in;
-                    return in->op == Op_Char && !(in->arg & 1) && !(kWide && unicode_) ? in : nullptr;
+                    return letter(*in) ? in : nullptr;
                 }
 
                 /* a lazy repetition at p, after c turns: on to where what follows it can begin. false: nowhere */
@@ -2927,22 +2932,31 @@ namespace ct
                         switch (in.op)
                         {
                         case Op_Char:
-                        case Op_Class:
-                            if (!(in.arg & 1) && !(kWide && unicode_)) /* forward, a unit a character: nearly all there is */
+                        case Op_Char2:
+                            if (letter(in)) /* forward, a unit a character: nearly all there is */
                             {
-                                if (pos < n_)
+                                if (refuses(in, pos))
+                                    break;
+                                ++pos;
+                                ++pc;
+                                for (; letter(code[pc]) && pos < n_ && is_letter(code[pc], s_[pos]); ++pc)
+                                    ++pos; /* (a word: no way back to the switch for each letter) */
+                                continue;
+                            }
+                            if (take(in, pos))
+                            {
+                                ++pc;
+                                continue;
+                            }
+                            break;
+                        case Op_Class:
+                            if (!(in.arg & 1) && !(kWide && unicode_))
+                            {
+                                if (pos < n_ && prog_.classes[static_cast<std::size_t>(in.x)].contains(s_[pos]))
                                 {
-                                    const std::uint32_t cp = s_[pos];
-                                    const bool hit = in.op == Op_Char ? cp == static_cast<std::uint32_t>(in.x)
-                                                                      : prog_.classes[static_cast<std::size_t>(in.x)].contains(cp);
-                                    if (hit)
-                                    {
-                                        ++pos;
-                                        ++pc;
-                                        for (; code[pc].op == Op_Char && !(code[pc].arg & 1) && pos < n_ && s_[pos] == static_cast<std::uint32_t>(code[pc].x); ++pc)
-                                            ++pos; /* (a word: no way back to the switch for each letter) */
-                                        continue;
-                                    }
+                                    ++pos;
+                                    ++pc;
+                                    continue;
                                 }
                                 break;
                             }
@@ -2952,7 +2966,6 @@ namespace ct
                                 continue;
                             }
                             break;
-                        case Op_Char2:
                         case Op_Any:
                         case Op_AnyNoNL:
                             if (take(in, pos))

@@ -2889,6 +2889,30 @@ namespace ct
                     return in.op == Op_Char && !(in.arg & 1) && !(kWide && unicode_) && (pos >= n_ || s_[pos] != static_cast<std::uint32_t>(in.x));
                 }
 
+                /* the character that has to come where the code at pc goes on, after the marks of groups, or null: any may */
+                const Inst *must_be(std::int32_t pc) const
+                {
+                    const Inst *in = prog_.code.data() + pc;
+                    while (in->op == Op_Save)
+                        ++in;
+                    return in->op == Op_Char && !(in->arg & 1) && !(kWide && unicode_) ? in : nullptr;
+                }
+
+                /* a lazy repetition at p, after c turns: on to where what follows it can begin. false: nowhere */
+                bool lazy_on(const Inst &body, const RepInfo &ri, const Inst *next, std::uint32_t &p, std::uint32_t &c)
+                {
+                    if (!next || (body.arg & 1))
+                        return true;
+                    while (refuses(*next, p))
+                    {
+                        if ((ri.max >= 0 && c >= static_cast<std::uint32_t>(ri.max)) || !take(body, p))
+                            return false;
+                        ++c;
+                        ++steps_;
+                    }
+                    return true;
+                }
+
                 int run(std::size_t start)
                 {
                     stack_.clear();
@@ -2915,6 +2939,8 @@ namespace ct
                                     {
                                         ++pos;
                                         ++pc;
+                                        for (; code[pc].op == Op_Char && !(code[pc].arg & 1) && pos < n_ && s_[pos] == static_cast<std::uint32_t>(code[pc].x); ++pc)
+                                            ++pos; /* (a word: no way back to the switch for each letter) */
                                         continue;
                                     }
                                 }
@@ -3009,6 +3035,10 @@ namespace ct
                                 break;
                             if (in.arg)
                             {
+                                if (!lazy_on(body, ri, must_be(pc + 2), p, c))
+                                    break;
+                                if (steps_ > max_steps_)
+                                    return 2;
                                 if (ri.max < 0 || c < static_cast<std::uint32_t>(ri.max))
                                 {
                                     if (stack_.size() >= max_stack_)
@@ -3421,6 +3451,12 @@ namespace ct
                                 return 2;
                             std::uint32_t cp;
                             std::uint32_t p = f.pos - rd_bwd(f.pos, cp);
+                            if (const Inst *const next = p > f.val && refuses(code[f.pc], p) ? must_be(f.pc) : nullptr)
+                                while (p > f.val && refuses(*next, p)) /* back to where what follows can begin */
+                                {
+                                    --p;
+                                    ++steps_;
+                                }
                             pc = f.pc;
                             pos = p;
                             if (p > f.val)
@@ -3441,10 +3477,15 @@ namespace ct
                                 stack_.pop_back();
                                 continue;
                             }
+                            ++f.val;
+                            if (!lazy_on(code[f.pc + 1], ri, must_be(f.pc + 2), p, f.val))
+                            {
+                                stack_.pop_back();
+                                continue;
+                            }
                             pc = f.pc + 2;
                             pos = p;
                             f.pos = p;
-                            ++f.val;
                             if (ri.max >= 0 && f.val >= static_cast<std::uint32_t>(ri.max))
                                 stack_.pop_back();
                             return 1;

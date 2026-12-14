@@ -9,6 +9,10 @@
 #include "unicode.hpp"
 #include "vector.hpp"
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace ct
 {
     namespace detail
@@ -658,10 +662,14 @@ namespace ct
                 bool first_high;
                 std::size_t min_len;
                 std::uint32_t first[8];
+                bool span;              // first is the characters c with lo <= (c | bit) <= hi, and no high one
+                unsigned char span_bit; // 0, or 0x20: the letters of both cases
+                unsigned char span_lo;
+                unsigned char span_hi;
 
                 Program()
                     : ngroups(0), nsplits(0), memo_ok(false), anchored(false), unicode(false), icase(false),
-                      use_first(false), first_high(false), min_len(0)
+                      use_first(false), first_high(false), min_len(0), span(false), span_bit(0), span_lo(0), span_hi(0)
                 {
                     for (int i = 0; i < 8; ++i)
                         first[i] = 0;
@@ -2423,10 +2431,34 @@ namespace ct
                         prog_.first_high = f.high;
                         for (int i = 0; i < 8; ++i)
                             prog_.first[i] = f.bits[i];
+                        find_span();
                     }
                 }
 
             private:
+                void find_span()
+                {
+                    for (unsigned bit = 0; bit <= 0x20 && !prog_.first_high && !prog_.span; bit += 0x20)
+                    {
+                        unsigned lo = 256, hi = 0;
+                        for (unsigned c = 0; c < 256; ++c)
+                            if (prog_.first_has(c))
+                            {
+                                lo = (c | bit) < lo ? (c | bit) : lo;
+                                hi = (c | bit) > hi ? (c | bit) : hi;
+                            }
+                        bool same = lo <= hi;
+                        for (unsigned c = 0; c < 256 && same; ++c)
+                            same = prog_.first_has(c) == ((c | bit) >= lo && (c | bit) <= hi);
+                        if (!same)
+                            continue;
+                        prog_.span = true;
+                        prog_.span_bit = static_cast<unsigned char>(bit);
+                        prog_.span_lo = static_cast<unsigned char>(lo);
+                        prog_.span_hi = static_cast<unsigned char>(hi);
+                    }
+                }
+
                 struct First
                 {
                     std::uint32_t bits[8];
@@ -3630,6 +3662,29 @@ namespace ct
             {
                 const std::uint32_t *const first = prog_.first;
                 const bool high = prog_.first_high;
+#if defined(__SSE2__)
+                if (prog_.span && pos < n && !prog_.first_has(s[pos])) // 16 bytes at a time (V8: SkipUntilOneOfMasked)
+                {
+                    const std::size_t step = 16 / sizeof(Unit);
+                    const __m128i zero = _mm_setzero_si128();
+                    const int wd = prog_.span_hi - prog_.span_lo;
+                    const __m128i bit = wide ? _mm_set1_epi16(prog_.span_bit) : _mm_set1_epi8(static_cast<char>(prog_.span_bit));
+                    const __m128i lo = wide ? _mm_set1_epi16(prog_.span_lo) : _mm_set1_epi8(static_cast<char>(prog_.span_lo));
+                    const __m128i width = wide ? _mm_set1_epi16(static_cast<short>(wd)) : _mm_set1_epi8(static_cast<char>(wd));
+                    for (; pos + step <= n; pos += step)
+                    {
+                        const __m128i v = _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(s + pos)), bit);
+                        const __m128i in = wide ? _mm_cmpeq_epi16(_mm_subs_epu16(_mm_sub_epi16(v, lo), width), zero)
+                                                : _mm_cmpeq_epi8(_mm_subs_epu8(_mm_sub_epi8(v, lo), width), zero);
+                        const int hits = _mm_movemask_epi8(in);
+                        if (hits)
+                        {
+                            pos += static_cast<std::size_t>(__builtin_ctz(static_cast<unsigned>(hits))) / sizeof(Unit);
+                            break;
+                        }
+                    }
+                }
+#endif
                 for (; pos < n; ++pos)
                 {
                     const std::uint32_t c = s[pos];

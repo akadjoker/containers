@@ -302,11 +302,16 @@ TEST(JsRegex, Limits)
     EXPECT_EQ(re.exec(t.data(), t.size(), 0, false, c), JsRegex::TooComplex);
     EXPECT_EQ(re.limits().max_steps, 1000u);
 
-    JsRegex deep = JsRegex::compile(StringView("(?:a|b)*c"), 0);
+    JsRegex deep = JsRegex::compile(StringView("(?:a|ab)*c"), 0);
     lim = JsRegex::Limits();
     lim.max_stack = 1000;
     deep.set_limits(lim);
     EXPECT_EQ(deep.exec(t.data(), t.size(), 0, false, c), JsRegex::TooComplex);
+
+    /* a way that begins with a character that is not there takes no stack */
+    JsRegex flat = JsRegex::compile(StringView("(?:a|b)*c"), 0);
+    flat.set_limits(lim);
+    EXPECT_EQ(flat.exec(t.data(), 20000, 0, false, c), JsRegex::NoMatch);
 
     JsRegex ok = JsRegex::compile(StringView("(a|b)*$"), 0);
     EXPECT_EQ(ok.exec(t.data(), t.size(), 0, false, c), JsRegex::Matched);

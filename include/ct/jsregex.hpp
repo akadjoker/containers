@@ -1364,7 +1364,7 @@ namespace ct
                         unsigned bit = c == 'i' ? 1u : c == 'm' ? 2u : c == 's' ? 4u : 0u;
                         if (!bit)
                         {
-                            fail("Invalid group");
+                            fail(neg && !any && (c == '=' || c == '!' || c == '<') ? "Invalid flag group" : "Invalid group"); /* (as V8 says it) */
                             return false;
                         }
                         if ((add | rem) & bit)
@@ -2852,6 +2852,11 @@ namespace ct
 
                 const Vector<std::uint32_t> &caps() const noexcept { return caps_; }
 
+                bool refuses(const Inst &in, std::uint32_t pos) const
+                {
+                    return in.op == Op_Char && !(in.arg & 1) && !(kWide && unicode_) && (pos >= n_ || s_[pos] != static_cast<std::uint32_t>(in.x));
+                }
+
                 int run(std::size_t start)
                 {
                     stack_.clear();
@@ -2911,6 +2916,17 @@ namespace ct
                                 if (memo_[w] & mask)
                                     break;
                                 memo_[w] |= mask;
+                            }
+                            /* a way that begins with a character that is not here is no way: nothing to come back to */
+                            if (refuses(code[in.x], pos))
+                            {
+                                pc = in.y;
+                                continue;
+                            }
+                            if (refuses(code[in.y], pos))
+                            {
+                                pc = in.x;
+                                continue;
                             }
                             push(Fr_Alt, in.y, pos, 0);
                             pc = in.x;
@@ -3605,10 +3621,24 @@ namespace ct
             --pos;
         if (prog_.anchored && !sticky)
             sticky = true, pos = pos == 0 ? 0 : n + 1;
+        const bool skips = prog_.use_first && !sticky && !(wide && prog_.unicode);
         for (;;)
         {
             if (pos > n || n - pos < prog_.min_len)
                 return NoMatch;
+            if (skips) /* on to the next character a match can begin with */
+            {
+                const std::uint32_t *const first = prog_.first;
+                const bool high = prog_.first_high;
+                for (; pos < n; ++pos)
+                {
+                    const std::uint32_t c = s[pos];
+                    if (wide && c >= 256 ? high : (first[(c & 255) >> 5] >> (c & 31) & 1u) != 0)
+                        break;
+                }
+                if (pos >= n || n - pos < prog_.min_len)
+                    return NoMatch;
+            }
             if (!prog_.use_first || prog_.first_has(s[pos]))
             {
                 int st = runner.run(pos);

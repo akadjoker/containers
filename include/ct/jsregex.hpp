@@ -645,6 +645,7 @@ namespace ct
                 std::int32_t glo;
                 std::int32_t ghi;
                 bool lazy;
+                bool whole = false; // what follows cannot begin in what it takes: there is no going back to fewer (PCRE2: auto-possessification)
             };
 
             struct Program
@@ -2494,9 +2495,46 @@ namespace ct
                     prog_.min_len = static_cast<std::size_t>(nodes_[static_cast<std::size_t>(root)].minw);
                     prog_.anchored = anchored(root);
                     look_ahead(root);
+                    find_whole();
                 }
 
             private:
+                void find_whole()
+                {
+                    for (std::size_t at = 0; at + 2 < prog_.code.size() && !uni_; ++at)
+                    {
+                        const Inst &in = prog_.code[at];
+                        if (in.op != Op_SimpleRep || in.arg || (prog_.code[at + 1].arg & 1))
+                            continue;
+                        std::size_t to = at + 2;
+                        while (prog_.code[to].op == Op_Save)
+                            ++to;
+                        const Inst &body = prog_.code[at + 1], &next = prog_.code[to];
+                        bool whole = next.op == Op_Assert && next.x == As_Eol;
+                        if (next.op <= Op_Char2 && !(next.arg & 1))
+                            whole = !takes(body, next.x) && (next.op == Op_Char || !takes(body, next.y));
+                        prog_.reps[static_cast<std::size_t>(in.x)].whole = whole;
+                    }
+                }
+
+                bool takes(const Inst &body, std::int32_t ch) const
+                {
+                    const std::uint32_t c = static_cast<std::uint32_t>(ch);
+                    switch (body.op)
+                    {
+                    case Op_Char:
+                        return body.x == ch;
+                    case Op_Char2:
+                        return body.x == ch || body.y == ch;
+                    case Op_Class:
+                        return prog_.classes[static_cast<std::size_t>(body.x)].contains(c);
+                    case Op_AnyNoNL:
+                        return c != '\n' && c != '\r' && c != 0x2028 && c != 0x2029;
+                    default:
+                        return true;
+                    }
+                }
+
                 void look_ahead(int root)
                 {
                     const int looks = prog_.min_len < Program::kLooks ? static_cast<int>(prog_.min_len) : Program::kLooks;
@@ -3168,7 +3206,13 @@ namespace ct
                                 steps_ += c;
                                 if (steps_ > max_steps_)
                                     return 2;
-                                if (p > minpos)
+                                if (ri.whole && !(kWide && unicode_))
+                                {
+                                    const Inst *next = must_be(pc + 2);
+                                    if (next ? refuses(*next, p) : p != n_)
+                                        break;
+                                }
+                                else if (p > minpos)
                                 {
                                     if (stack_.size() >= max_stack_)
                                         return 2;

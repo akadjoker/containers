@@ -9,8 +9,9 @@
 #include "unicode.hpp"
 #include "vector.hpp"
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
+#if defined(__x86_64__) && defined(__GNUC__)
+#define CT_JSREGEX_SSSE3 1
+#include <tmmintrin.h>
 #endif
 
 namespace ct
@@ -658,26 +659,95 @@ namespace ct
                 bool anchored;
                 bool unicode;
                 bool icase;
-                bool use_first;
-                bool first_high;
                 std::size_t min_len;
-                std::uint32_t first[8];
-                bool span;              // first is the characters c with lo <= (c | bit) <= hi, and no high one
-                unsigned char span_bit; // 0, or 0x20: the letters of both cases
-                unsigned char span_lo;
-                unsigned char span_hi;
+
+                /* What may be at each of the first `looks` places of a match (V8: BoyerMooreLookahead): bit k of may[c] is the character
+                ** c k places on, may_high every one from U+0100 on. 0 looks: a match can begin anywhere. */
+                static constexpr int kLooks = 3;
+                int looks;
+                unsigned char may_high;
+                unsigned char may[256];
+                /* the same for 16 characters at a time (V8: SkipUntilBitInTable): for those below 128, bit h of nibble[k][l] is the
+                ** character h << 4 | l; over[k] is 0xFF when there may be one of the others */
+                unsigned char nibble[kLooks][16];
+                unsigned char over[kLooks];
 
                 Program()
-                    : ngroups(0), nsplits(0), memo_ok(false), anchored(false), unicode(false), icase(false),
-                      use_first(false), first_high(false), min_len(0), span(false), span_bit(0), span_lo(0), span_hi(0)
+                    : ngroups(0), nsplits(0), memo_ok(false), anchored(false), unicode(false), icase(false), min_len(0), looks(0), may_high(0),
+                      may(), nibble(), over()
                 {
-                    for (int i = 0; i < 8; ++i)
-                        first[i] = 0;
                 }
 
-                bool first_has(std::uint32_t c) const noexcept
+                template <typename Unit>
+                unsigned may_at(Unit c) const noexcept
                 {
-                    return c < 256 ? ((first[c >> 5] >> (c & 31)) & 1u) != 0 : first_high;
+                    return sizeof(Unit) > 1 && c >= 256 ? may_high : may[c & 255];
+                }
+
+                /* can a match begin at s, with min_len characters there? (looks > 0) */
+                template <typename Unit>
+                bool begins(const Unit *s) const noexcept
+                {
+                    return (may_at(s[0]) & 1) && (looks < 2 || ((may_at(s[1]) & 2) && (looks < 3 || (may_at(s[2]) & 4))));
+                }
+
+#if defined(CT_JSREGEX_SSSE3)
+                template <typename Unit>
+                __attribute__((target("ssse3"), always_inline)) __m128i bytes_at(const Unit *s) const noexcept
+                {
+                    const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s));
+                    if (sizeof(Unit) == 1)
+                        return a;
+                    /* (a unit above 255 as 255) */
+                    const __m128i top = _mm_set1_epi16(static_cast<short>(0xFF00)), b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + 8));
+                    return _mm_packus_epi16(_mm_subs_epu16(_mm_adds_epu16(a, top), top), _mm_subs_epu16(_mm_adds_epu16(b, top), top));
+                }
+
+                /* from pos on, past the blocks of 16 places where no match begins */
+                template <typename Unit>
+                __attribute__((target("ssse3"), noinline)) std::size_t skip_blocks(const Unit *s, std::size_t pos, std::size_t n) const noexcept
+                {
+                    const __m128i low = _mm_set1_epi8(15), zero = _mm_setzero_si128();
+                    const __m128i bit = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, static_cast<char>(128), 0, 0, 0, 0, 0, 0, 0, 0);
+                    __m128i table[kLooks], high[kLooks];
+                    for (int k = 0; k < looks; ++k)
+                    {
+                        table[k] = _mm_loadu_si128(reinterpret_cast<const __m128i *>(nibble[k]));
+                        high[k] = _mm_set1_epi8(static_cast<char>(over[k]));
+                    }
+                    for (; pos + 16 + static_cast<std::size_t>(looks - 1) <= n; pos += 16)
+                    {
+                        __m128i no = zero; /* where one of the places has what it cannot have */
+                        for (int k = 0; k < looks; ++k)
+                        {
+                            const __m128i v = bytes_at(s + pos + k);
+                            const __m128i in = _mm_and_si128(_mm_shuffle_epi8(table[k], _mm_and_si128(v, low)),
+                                                             _mm_shuffle_epi8(bit, _mm_and_si128(_mm_srli_epi16(v, 4), low)));
+                            no = _mm_or_si128(no, _mm_cmpeq_epi8(_mm_or_si128(in, _mm_and_si128(high[k], _mm_cmplt_epi8(v, zero))), zero));
+                        }
+                        const unsigned hits = static_cast<unsigned>(_mm_movemask_epi8(no)) ^ 0xFFFFu;
+                        if (hits)
+                            return pos + static_cast<std::size_t>(__builtin_ctz(hits));
+                    }
+                    return pos;
+                }
+#endif
+
+                /* the first place from pos on where a match may begin, or n: there is none (looks > 0) */
+                template <typename Unit>
+                std::size_t next_start(const Unit *s, std::size_t pos, std::size_t n) const noexcept
+                {
+                    while (pos < n && n - pos >= min_len)
+                    {
+                        if (begins(s + pos))
+                            return pos;
+                        ++pos;
+#if defined(CT_JSREGEX_SSSE3)
+                        if (n - pos >= 16 + kLooks && __builtin_cpu_supports("ssse3"))
+                            pos = skip_blocks(s, pos, n);
+#endif
+                    }
+                    return n;
                 }
             };
 
@@ -2423,39 +2493,33 @@ namespace ct
                     prog_.nsplits = nsplits_;
                     prog_.min_len = static_cast<std::size_t>(nodes_[static_cast<std::size_t>(root)].minw);
                     prog_.anchored = anchored(root);
-                    First f;
-                    bool nullable = first_of(root, f);
-                    if (!nullable && !f.any)
-                    {
-                        prog_.use_first = true;
-                        prog_.first_high = f.high;
-                        for (int i = 0; i < 8; ++i)
-                            prog_.first[i] = f.bits[i];
-                        find_span();
-                    }
+                    look_ahead(root);
                 }
 
             private:
-                void find_span()
+                void look_ahead(int root)
                 {
-                    for (unsigned bit = 0; bit <= 0x20 && !prog_.first_high && !prog_.span; bit += 0x20)
+                    const int looks = prog_.min_len < Program::kLooks ? static_cast<int>(prog_.min_len) : Program::kLooks;
+                    First f[Program::kLooks];
+                    if (looks == 0)
+                        return;
+                    may_be(root, f, 1);
+                    for (int k = 0; k < looks && !f[k].any; ++k)
                     {
-                        unsigned lo = 256, hi = 0;
+                        prog_.looks = k + 1;
+                        prog_.may_high = static_cast<unsigned char>(prog_.may_high | (f[k].high ? 1 << k : 0));
+                        bool over = f[k].high;
                         for (unsigned c = 0; c < 256; ++c)
-                            if (prog_.first_has(c))
-                            {
-                                lo = (c | bit) < lo ? (c | bit) : lo;
-                                hi = (c | bit) > hi ? (c | bit) : hi;
-                            }
-                        bool same = lo <= hi;
-                        for (unsigned c = 0; c < 256 && same; ++c)
-                            same = prog_.first_has(c) == ((c | bit) >= lo && (c | bit) <= hi);
-                        if (!same)
-                            continue;
-                        prog_.span = true;
-                        prog_.span_bit = static_cast<unsigned char>(bit);
-                        prog_.span_lo = static_cast<unsigned char>(lo);
-                        prog_.span_hi = static_cast<unsigned char>(hi);
+                        {
+                            if (!(f[k].bits[c >> 5] >> (c & 31) & 1u))
+                                continue;
+                            prog_.may[c] = static_cast<unsigned char>(prog_.may[c] | 1 << k);
+                            if (c < 128)
+                                prog_.nibble[k][c & 15] = static_cast<unsigned char>(prog_.nibble[k][c & 15] | 1 << (c >> 4));
+                            else
+                                over = true;
+                        }
+                        prog_.over[k] = over ? 0xFF : 0;
                     }
                 }
 
@@ -2468,6 +2532,13 @@ namespace ct
                     {
                         for (int i = 0; i < 8; ++i)
                             bits[i] = 0;
+                    }
+                    void add(const First &o)
+                    {
+                        for (int i = 0; i < 8; ++i)
+                            bits[i] |= o.bits[i];
+                        high = high || o.high;
+                        any = any || o.any;
                     }
                     void set(std::uint32_t c)
                     {
@@ -2725,62 +2796,81 @@ namespace ct
                     code(enter).y = pc();
                 }
 
-                bool first_of(int n, First &f) const
+                /* Into f[k], what may be k places after the beginning of a match, for the part of it at node n, when that part begins at
+                ** one of the places `at` (bit k: k places on, the last bit: beyond those looked at). Where it ends, the same way. */
+                unsigned may_be(int n, First *f, unsigned at) const
                 {
+                    constexpr unsigned beyond = 1u << Program::kLooks;
+                    if (at == beyond)
+                        return at;
                     const Node &nd = node(n);
                     switch (nd.kind)
                     {
                     case N_Char:
-                    {
-                        if (nd.flag & 2)
-                        {
-                            Vector<std::uint32_t> m;
-                            equiv(uni_).members(static_cast<std::uint32_t>(nd.a), m);
-                            for (std::size_t i = 0; i < m.size(); ++i)
-                                f.set(m[i]);
-                        }
-                        f.set(static_cast<std::uint32_t>(nd.a));
-                        return false;
-                    }
                     case N_Any:
-                        f.any = true;
-                        return false;
                     case N_Class:
                     {
-                        const ClassSet &c = prog_.classes[static_cast<std::size_t>(nd.a)];
-                        for (int i = 0; i < 8; ++i)
-                            f.bits[i] |= c.bits[i];
-                        if (!c.ranges.empty())
-                            f.high = true;
-                        return false;
+                        First c;
+                        if (nd.kind == N_Any)
+                            c.any = true;
+                        else if (nd.kind == N_Char)
+                        {
+                            if (nd.flag & 2)
+                            {
+                                Vector<std::uint32_t> m;
+                                equiv(uni_).members(static_cast<std::uint32_t>(nd.a), m);
+                                for (std::size_t i = 0; i < m.size(); ++i)
+                                    c.set(m[i]);
+                            }
+                            c.set(static_cast<std::uint32_t>(nd.a));
+                        }
+                        else
+                        {
+                            const ClassSet &set = prog_.classes[static_cast<std::size_t>(nd.a)];
+                            for (int i = 0; i < 8; ++i)
+                                c.bits[i] = set.bits[i];
+                            c.high = !set.ranges.empty();
+                        }
+                        for (int k = 0; k < Program::kLooks; ++k)
+                            if (at >> k & 1)
+                                f[k].add(c);
+                        return (at << 1 & (2 * beyond - 1)) | (at & beyond);
                     }
                     case N_Concat:
                         for (int c = nd.child; c >= 0; c = node(c).next)
-                            if (!first_of(c, f))
-                                return false;
-                        return true;
+                            at = may_be(c, f, at);
+                        return at;
                     case N_Alt:
                     {
-                        bool nullable = false;
+                        unsigned end = 0;
                         for (int c = nd.child; c >= 0; c = node(c).next)
-                            if (first_of(c, f))
-                                nullable = true;
-                        return nullable;
+                            end |= may_be(c, f, at);
+                        return end;
                     }
                     case N_Repeat:
                     {
-                        if (nd.b == 0)
-                            return true;
-                        bool n0 = first_of(nd.child, f);
-                        return n0 || nd.a == 0;
+                        unsigned end = 0;
+                        for (std::int32_t i = 0;; ++i)
+                        {
+                            if (i >= nd.a)
+                                end |= at;
+                            if (i == nd.b)
+                                return end;
+                            const unsigned next = may_be(nd.child, f, at);
+                            if (next == at) /* (no further turn goes anywhere else) */
+                                return end | at;
+                            at = next;
+                        }
                     }
                     case N_Group:
-                        return first_of(nd.child, f);
-                    case N_Backref:
-                        f.any = true;
-                        return true;
+                        return may_be(nd.child, f, at);
+                    case N_Backref: /* (any text, none too) */
+                        for (int k = 0; k < Program::kLooks; ++k)
+                            if (at & ((2u << k) - 1))
+                                f[k].any = true;
+                        return (2 * beyond - 1) & ~((at & (0u - at)) - 1);
                     default:
-                        return true;
+                        return at;
                     }
                 }
             };
@@ -3598,6 +3688,13 @@ namespace ct
             return false;
         }
 
+        /* the first place from pos on where a match may begin, as far as its first characters tell (a place past n: n) */
+        template <typename Unit>
+        std::size_t next_start(const Unit *s, std::size_t pos, std::size_t n) const noexcept
+        {
+            return prog_.looks ? prog_.next_start(s, pos, n) : pos < n ? pos : n;
+        }
+
         void set_limits(const Limits &l) noexcept { limits_ = l; }
         const Limits &limits() const noexcept { return limits_; }
 
@@ -3700,68 +3797,34 @@ namespace ct
         if (n >= 0xFFFFFFFFu)
             return TooComplex;
         const bool wide = sizeof(Unit) > 1;
-        Runner<Unit> runner(prog_, s, n, limits_.max_steps, limits_.max_stack);
         std::size_t pos = start;
         if (wide && prog_.unicode && pos > 0 && pos < n && s[pos] >= 0xDC00 && s[pos] <= 0xDFFF &&
             s[pos - 1] >= 0xD800 && s[pos - 1] <= 0xDBFF)
             --pos;
         if (prog_.anchored && !sticky)
             sticky = true, pos = pos == 0 ? 0 : n + 1;
-        const bool skips = prog_.use_first && !sticky && !(wide && prog_.unicode);
+        if (pos > n || n - pos < prog_.min_len)
+            return NoMatch;
+        const bool looks = prog_.looks > 0 && !(wide && prog_.unicode);
+        if (looks) /* on to the next character a match can begin with */
+        {
+            if (sticky ? !prog_.begins(s + pos) : (pos = prog_.next_start(s, pos, n)) >= n)
+                return NoMatch;
+        }
+        Runner<Unit> runner(prog_, s, n, limits_.max_steps, limits_.max_stack);
         for (;;)
         {
-            if (pos > n || n - pos < prog_.min_len)
-                return NoMatch;
-            if (skips) /* on to the next character a match can begin with */
+            const int st = runner.run(pos);
+            if (st == 1)
             {
-                const std::uint32_t *const first = prog_.first;
-                const bool high = prog_.first_high;
-#if defined(__SSE2__)
-                if (prog_.span && pos < n && !prog_.first_has(s[pos])) // 16 bytes at a time (V8: SkipUntilOneOfMasked)
-                {
-                    const std::size_t step = 16 / sizeof(Unit);
-                    const __m128i zero = _mm_setzero_si128();
-                    const int wd = prog_.span_hi - prog_.span_lo;
-                    const __m128i bit = wide ? _mm_set1_epi16(prog_.span_bit) : _mm_set1_epi8(static_cast<char>(prog_.span_bit));
-                    const __m128i lo = wide ? _mm_set1_epi16(prog_.span_lo) : _mm_set1_epi8(static_cast<char>(prog_.span_lo));
-                    const __m128i width = wide ? _mm_set1_epi16(static_cast<short>(wd)) : _mm_set1_epi8(static_cast<char>(wd));
-                    for (; pos + step <= n; pos += step)
-                    {
-                        const __m128i v = _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(s + pos)), bit);
-                        const __m128i in = wide ? _mm_cmpeq_epi16(_mm_subs_epu16(_mm_sub_epi16(v, lo), width), zero)
-                                                : _mm_cmpeq_epi8(_mm_subs_epu8(_mm_sub_epi8(v, lo), width), zero);
-                        const int hits = _mm_movemask_epi8(in);
-                        if (hits)
-                        {
-                            pos += static_cast<std::size_t>(__builtin_ctz(static_cast<unsigned>(hits))) / sizeof(Unit);
-                            break;
-                        }
-                    }
-                }
-#endif
-                for (; pos < n; ++pos)
-                {
-                    const std::uint32_t c = s[pos];
-                    if (wide && c >= 256 ? high : (first[(c & 255) >> 5] >> (c & 31) & 1u) != 0)
-                        break;
-                }
-                if (pos >= n || n - pos < prog_.min_len)
-                    return NoMatch;
+                const Vector<std::uint32_t> &c = runner.caps();
+                for (std::size_t k = 0; k < c.size(); ++k)
+                    out.spans[k] = c[k] == kNone ? static_cast<std::size_t>(JsCaptures::npos) : static_cast<std::size_t>(c[k]);
+                blank.out = nullptr;
+                return Matched;
             }
-            if (!prog_.use_first || prog_.first_has(s[pos]))
-            {
-                int st = runner.run(pos);
-                if (st == 1)
-                {
-                    const Vector<std::uint32_t> &c = runner.caps();
-                    for (std::size_t k = 0; k < c.size(); ++k)
-                        out.spans[k] = c[k] == kNone ? static_cast<std::size_t>(JsCaptures::npos) : static_cast<std::size_t>(c[k]);
-                    blank.out = nullptr;
-                    return Matched;
-                }
-                if (st == 2)
-                    return TooComplex;
-            }
+            if (st == 2)
+                return TooComplex;
             if (sticky || pos >= n)
                 return NoMatch;
             if (wide && prog_.unicode && s[pos] >= 0xD800 && s[pos] <= 0xDBFF && pos + 1 < n && s[pos + 1] >= 0xDC00 &&
@@ -3769,6 +3832,10 @@ namespace ct
                 pos += 2;
             else
                 ++pos;
+            if (looks && (pos = prog_.next_start(s, pos, n)) >= n)
+                return NoMatch;
+            if (n - pos < prog_.min_len)
+                return NoMatch;
         }
     }
 }

@@ -3020,7 +3020,17 @@ namespace ct
                     return c == static_cast<std::uint32_t>(in.x) || (in.op == Op_Char2 && c == static_cast<std::uint32_t>(in.y));
                 }
 
-                bool refuses(const Inst &in, std::uint32_t pos) const { return letter(in) && (pos >= n_ || !is_letter(in, s_[pos])); }
+                /* pos is the end of the subject (hit_end: see JsCaptures::hit_end) */
+                bool at_end(std::uint32_t pos) const noexcept
+                {
+                    if (pos < n_)
+                        return false;
+                    hit_end_ = true;
+                    return true;
+                }
+                bool hit_end() const noexcept { return hit_end_; }
+
+                bool refuses(const Inst &in, std::uint32_t pos) const { return letter(in) && (at_end(pos) || !is_letter(in, s_[pos])); }
 
                 /* the character that has to come where the code at pc goes on, after the marks of groups, or null: any may */
                 const Inst *must_be(std::int32_t pc) const
@@ -3067,7 +3077,7 @@ namespace ct
                                     break;
                                 ++pos;
                                 ++pc;
-                                for (; letter(code[pc]) && pos < n_ && is_letter(code[pc], s_[pos]); ++pc)
+                                for (; letter(code[pc]) && !at_end(pos) && is_letter(code[pc], s_[pos]); ++pc)
                                     ++pos; /* (a word: no way back to the switch for each letter) */
                                 continue;
                             }
@@ -3080,7 +3090,7 @@ namespace ct
                         case Op_Class:
                             if (!(in.arg & 1) && !(kWide && unicode_))
                             {
-                                if (pos < n_ && prog_.classes[static_cast<std::size_t>(in.x)].contains(s_[pos]))
+                                if (!at_end(pos) && prog_.classes[static_cast<std::size_t>(in.x)].contains(s_[pos]))
                                 {
                                     ++pos;
                                     ++pc;
@@ -3196,6 +3206,7 @@ namespace ct
                                     if (ri.max >= 0 && static_cast<std::uint32_t>(ri.max) - c < room)
                                         room = static_cast<std::uint32_t>(ri.max) - c;
                                     p = skip_while(body, p, p + room);
+                                    at_end(p);
                                     c += p - minpos;
                                 }
                                 else
@@ -3209,7 +3220,7 @@ namespace ct
                                 if (ri.whole && !(kWide && unicode_))
                                 {
                                     const Inst *next = must_be(pc + 2);
-                                    if (next ? refuses(*next, p) : p != n_)
+                                    if (next ? refuses(*next, p) : !at_end(p))
                                         break;
                                 }
                                 else if (p > minpos)
@@ -3303,6 +3314,7 @@ namespace ct
                 const Program &prog_;
                 const Unit *s_;
                 std::uint32_t n_;
+                mutable bool hit_end_ = false;
                 bool unicode_;
                 std::size_t steps_;
                 std::size_t max_steps_;
@@ -3354,10 +3366,10 @@ namespace ct
 
                 std::uint32_t rd_fwd(std::uint32_t pos, std::uint32_t &cp) const noexcept
                 {
-                    if (pos >= n_)
+                    if (at_end(pos))
                         return 0;
                     std::uint32_t c = s_[pos];
-                    if (kWide && unicode_ && is_high(c) && pos + 1 < n_ && is_low(s_[pos + 1]))
+                    if (kWide && unicode_ && is_high(c) && !at_end(pos + 1) && is_low(s_[pos + 1]))
                     {
                         cp = 0x10000 + ((c - 0xD800) << 10) + (s_[pos + 1] - 0xDC00);
                         return 2;
@@ -3462,14 +3474,14 @@ namespace ct
                     case As_BolMulti:
                         return pos == 0 || is_line_term(s_[pos - 1]);
                     case As_Eol:
-                        return pos == n_;
+                        return at_end(pos);
                     case As_EolMulti:
-                        return pos == n_ || is_line_term(s_[pos]);
+                        return at_end(pos) || is_line_term(s_[pos]);
                     default:
                     {
                         bool x = kind >= As_WordBX;
                         bool a = pos > 0 && word(s_[pos - 1], x);
-                        bool b = pos < n_ && word(s_[pos], x);
+                        bool b = !at_end(pos) && word(s_[pos], x);
                         return (a != b) == ((kind & 1) == (As_WordB & 1));
                     }
                     }
@@ -3491,7 +3503,7 @@ namespace ct
                         return true;
                     std::uint32_t len = b - a;
                     bool back = (in.arg & 1) != 0;
-                    if (back ? pos < len : static_cast<std::uint64_t>(pos) + len > n_)
+                    if (back ? pos < len : (static_cast<std::uint64_t>(pos) + len > n_ && (hit_end_ = true)))
                         return false;
                     std::uint32_t from = back ? pos - len : pos;
                     if (in.arg & 2)
@@ -3652,6 +3664,9 @@ namespace ct
         };
 
         Vector<std::size_t> spans;
+        /* the run looked at the end of the subject (a read, $, \b, a search to the end): with a subject cut short the
+        ** answer may differ from the whole one's (Java's Matcher.hitEnd). Set by exec, false when it never did */
+        bool hit_end = false;
 
         std::size_t groups() const noexcept { return spans.empty() ? 0 : spans.size() / 2 - 1; }
         bool matched(std::size_t g = 0) const { return spans[2 * g] != npos; }
@@ -3847,18 +3862,22 @@ namespace ct
             --pos;
         if (prog_.anchored && !sticky)
             sticky = true, pos = pos == 0 ? 0 : n + 1;
+        out.hit_end = false;
         if (pos > n || n - pos < prog_.min_len)
-            return NoMatch;
+            return out.hit_end = pos <= n, NoMatch;
         const bool looks = prog_.looks > 0 && !(wide && prog_.unicode);
         if (looks) /* on to the next character a match can begin with */
         {
+            if (sticky && n - pos < static_cast<std::size_t>(prog_.looks))
+                out.hit_end = true; /* (begins reads that many) */
             if (sticky ? !prog_.begins(s + pos) : (pos = prog_.next_start(s, pos, n)) >= n)
-                return NoMatch;
+                return out.hit_end = out.hit_end || !sticky, NoMatch;
         }
         Runner<Unit> runner(prog_, s, n, limits_.max_steps, limits_.max_stack);
         for (;;)
         {
             const int st = runner.run(pos);
+            out.hit_end = out.hit_end || runner.hit_end();
             if (st == 1)
             {
                 const Vector<std::uint32_t> &c = runner.caps();
@@ -3869,17 +3888,19 @@ namespace ct
             }
             if (st == 2)
                 return TooComplex;
-            if (sticky || pos >= n)
+            if (sticky)
                 return NoMatch;
+            if (pos >= n)
+                return out.hit_end = true, NoMatch;
             if (wide && prog_.unicode && s[pos] >= 0xD800 && s[pos] <= 0xDBFF && pos + 1 < n && s[pos + 1] >= 0xDC00 &&
                 s[pos + 1] <= 0xDFFF)
                 pos += 2;
             else
                 ++pos;
             if (looks && (pos = prog_.next_start(s, pos, n)) >= n)
-                return NoMatch;
+                return out.hit_end = true, NoMatch;
             if (n - pos < prog_.min_len)
-                return NoMatch;
+                return out.hit_end = true, NoMatch;
         }
     }
 }

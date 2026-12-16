@@ -128,6 +128,27 @@ namespace ct
         bool is_v6() const noexcept { return len_ && reinterpret_cast<const sockaddr *>(&storage_)->sa_family == AF_INET6; }
         bool valid() const noexcept { return len_ != 0; }
 
+        // The IP as 16 bytes: an IPv4 address comes as the IPv4-mapped IPv6 address (::ffff:a.b.c.d), all zero when invalid.
+        void ipv6_bytes(uint8_t out[16]) const noexcept
+        {
+            std::memset(out, 0, 16);
+            if (!len_) return;
+            if (is_v6()) std::memcpy(out, &reinterpret_cast<const sockaddr_in6 *>(&storage_)->sin6_addr, 16);
+            else
+            {
+                out[10] = 0xff; out[11] = 0xff;
+                std::memcpy(out + 12, &reinterpret_cast<const sockaddr_in *>(&storage_)->sin_addr, 4);
+            }
+        }
+        bool operator==(const Address &o) const noexcept
+        {
+            if (!len_ || !o.len_) return len_ == o.len_;
+            uint8_t a[16], b[16];
+            ipv6_bytes(a); o.ipv6_bytes(b);
+            return port() == o.port() && std::memcmp(a, b, 16) == 0;
+        }
+        bool operator!=(const Address &o) const noexcept { return !(*this == o); }
+
     private:
         friend class Socket; friend class TcpListener; friend class TcpStream; friend class UdpSocket;
         sockaddr_storage storage_; socklen_t len_;

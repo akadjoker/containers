@@ -128,6 +128,7 @@ add_executable(ct_tests
   tests/test_http.cpp
   tests/test_socket.cpp
   tests/test_tls.cpp
+  tests/test_dtls.cpp
   tests/test_ini.cpp
   tests/test_soup.cpp
   tests/test_fuzz.cpp
@@ -230,6 +231,7 @@ set(CT_PUBLIC_HEADERS
   ct/tls.hpp
   ct/tls_backend.hpp
   ct/treemap.hpp
+  ct/udp_peer.hpp
   ct/variant.hpp
   ct/vector.hpp
   ct/xml.hpp
@@ -249,6 +251,10 @@ if(CT_TLS_MBEDTLS)
   target_link_libraries(ct_header_ct_tls_mbedtls_hpp PRIVATE ct ct_tls_mbedtls)
   target_compile_definitions(ct_header_ct_tls_mbedtls_hpp PRIVATE CT_HEADER="ct/tls_mbedtls.hpp")
   list(APPEND CT_HEADER_TARGETS ct_header_ct_tls_mbedtls_hpp)
+  add_library(ct_header_ct_dtls_hpp OBJECT tests/header_standalone.cpp)
+  target_link_libraries(ct_header_ct_dtls_hpp PRIVATE ct ct_tls_mbedtls)
+  target_compile_definitions(ct_header_ct_dtls_hpp PRIVATE CT_HEADER="ct/dtls.hpp")
+  list(APPEND CT_HEADER_TARGETS ct_header_ct_dtls_hpp)
 endif()
 add_custom_target(ct_headers DEPENDS ${CT_HEADER_TARGETS})
 

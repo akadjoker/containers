@@ -3754,6 +3754,8 @@ namespace ct
             return prog_.looks ? prog_.next_start(s, pos, n) : pos < n ? pos : n;
         }
 
+        const detail::jsre::Program &program() const noexcept { return prog_; }
+
         void set_limits(const Limits &l) noexcept { limits_ = l; }
         const Limits &limits() const noexcept { return limits_; }
 

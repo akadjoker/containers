@@ -310,8 +310,8 @@ namespace ct
         }
 
         // indent < 0 → compacto; >= 0 → uma linha por elemento com esse recuo
-        String dump(int indent = -1) const;
-        void dump_to(String &out, int indent = -1) const;
+        String dump(int indent = -1, bool inline_scalar_arrays = false) const;
+        void dump_to(String &out, int indent = -1, bool inline_scalar_arrays = false) const;
 
         bool operator==(const Json &o) const;
         bool operator!=(const Json &o) const { return !(*this == o); }
@@ -337,7 +337,7 @@ namespace ct
         void destroy() noexcept;
         void steal(Json &o) noexcept; // assume que *this já foi destruído
         void move_over_container(Json &o) noexcept;
-        void dump_impl(String &out, int indent, int level) const;
+        void dump_impl(String &out, int indent, int level, bool inline_scalars) const;
 
         static Array *new_array();
         static Array *new_array(const Array &src);
@@ -892,7 +892,7 @@ namespace ct
         }
     } // namespace detail
 
-    inline void Json::dump_impl(String &out, int indent, int level) const
+    inline void Json::dump_impl(String &out, int indent, int level, bool inline_scalars) const
     {
         switch (type_)
         {
@@ -932,15 +932,25 @@ namespace ct
                 out.append("[]", 2);
                 break;
             }
+            bool flat = inline_scalars && indent >= 0;
+            for (std::size_t i = 0; flat && i < a.size(); ++i)
+                flat = a[i].type_ != Arr && a[i].type_ != Obj;
             out.push_back('[');
             for (std::size_t i = 0; i < a.size(); ++i)
             {
                 if (i)
                     out.push_back(',');
-                detail::json_newline(out, indent, level + 1);
-                a[i].dump_impl(out, indent, level + 1);
+                if (flat)
+                {
+                    if (i)
+                        out.push_back(' ');
+                }
+                else
+                    detail::json_newline(out, indent, level + 1);
+                a[i].dump_impl(out, indent, level + 1, inline_scalars);
             }
-            detail::json_newline(out, indent, level);
+            if (!flat)
+                detail::json_newline(out, indent, level);
             out.push_back(']');
             break;
         }
@@ -962,7 +972,7 @@ namespace ct
                 out.push_back(':');
                 if (indent >= 0)
                     out.push_back(' ');
-                m[i].value.dump_impl(out, indent, level + 1);
+                m[i].value.dump_impl(out, indent, level + 1, inline_scalars);
             }
             detail::json_newline(out, indent, level);
             out.push_back('}');
@@ -971,13 +981,16 @@ namespace ct
         }
     }
 
-    inline void Json::dump_to(String &out, int indent) const { dump_impl(out, indent, 0); }
+    inline void Json::dump_to(String &out, int indent, bool inline_scalar_arrays) const
+    {
+        dump_impl(out, indent, 0, inline_scalar_arrays);
+    }
 
-    inline String Json::dump(int indent) const
+    inline String Json::dump(int indent, bool inline_scalar_arrays) const
     {
         String out;
         out.reserve(64);
-        dump_impl(out, indent, 0);
+        dump_impl(out, indent, 0, inline_scalar_arrays);
         return out;
     }
 

@@ -204,6 +204,7 @@ set(CT_PUBLIC_HEADERS
   ct/ini.hpp
   ct/json.hpp
   ct/json_stream.hpp
+  ct/json_writer.hpp
   ct/numconv.hpp
   ct/pool.hpp
   ct/priority_queue.hpp

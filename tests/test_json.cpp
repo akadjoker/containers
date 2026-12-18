@@ -1,5 +1,6 @@
 #include <ct/json.hpp>
 #include <ct/json_stream.hpp>
+#include <ct/json_writer.hpp>
 
 #include <gtest/gtest.h>
 
@@ -15,6 +16,7 @@
 #include <string>
 
 using ct::Json;
+using ct::JsonWriter;
 
 TEST(Json, ParsesStream)
 {
@@ -722,6 +724,172 @@ TEST(Json, FloatDumpsShortestFloatText)
         ASSERT_EQ(static_cast<float>(back.as_double()), v) << text.c_str();
     }
     EXPECT_GT(tested, 100000);
+}
+
+namespace
+{
+    Json writer_sample()
+    {
+        Json doc = Json::object();
+        doc["format"] = "scene";
+        doc["version"] = 1;
+        doc["empty"] = Json::object();
+        doc["none"] = Json::array();
+        doc["nothing"] = Json();
+        Json objects = Json::array();
+        for (int i = 0; i < 3; ++i)
+        {
+            Json entry = Json::object();
+            entry["fileId"] = static_cast<unsigned long long>(i + 1);
+            entry["name"] = "obj \"q\"\n";
+            entry["on"] = i == 1;
+            entry["speed"] = 0.1f;
+            entry["big"] = -12345678901234.5;
+            Json position = Json::array();
+            position.push_back(1.0f);
+            position.push_back(-0.0f);
+            position.push_back(2.5f);
+            entry["position"] = position;
+            Json nested = Json::array();
+            nested.push_back(Json::array());
+            nested.push_back(Json::object());
+            nested.push_back(7);
+            entry["nested"] = nested;
+            objects.push_back(entry);
+        }
+        doc["objects"] = objects;
+        return doc;
+    }
+
+    void write_sample(JsonWriter &w, const Json &doc)
+    {
+        w.begin_object();
+        w.key("format");
+        w.value("scene");
+        w.key("version");
+        w.value(1);
+        w.key("empty");
+        w.begin_object();
+        w.end_object();
+        w.key("none");
+        w.begin_array(true);
+        w.end_array();
+        w.key("nothing");
+        w.null();
+        w.key("objects");
+        w.begin_array();
+        for (int i = 0; i < 3; ++i)
+        {
+            w.begin_object();
+            w.key("fileId");
+            w.value(static_cast<unsigned long long>(i + 1));
+            w.key(String("name"));
+            w.value(String("obj \"q\"\n"));
+            w.key("on");
+            w.value(i == 1);
+            w.key("speed");
+            w.value(0.1f);
+            w.key("big");
+            w.value(-12345678901234.5);
+            w.key("position");
+            w.begin_array(true);
+            w.value(1.0f);
+            w.value(-0.0f);
+            w.value(2.5f);
+            w.end_array();
+            w.key("nested");
+            w.value(doc.find("objects")->at(0).find("nested")->at(0));
+            w.end_object();
+        }
+        w.end_array();
+        w.end_object();
+    }
+}
+
+TEST(JsonWriter, SameTextAsDump)
+{
+    Json doc = writer_sample();
+    for (std::size_t i = 0; i < 3; ++i)
+        (*doc.find("objects"))[i]["nested"] = Json::array();
+    const int indents[] = { -1, 0, 2, 4 };
+    for (int indent : indents)
+    {
+        String text;
+        JsonWriter w(text, indent);
+        write_sample(w, writer_sample());
+        EXPECT_TRUE(w.complete());
+        EXPECT_EQ(text, doc.dump(indent, true)) << indent;
+    }
+}
+
+TEST(JsonWriter, JsonValuesAtDepthKeepTheLayout)
+{
+    Json inner = parse_ok(R"({"a": [1, 2], "b": {"c": [3, {"d": 4}]}})");
+    Json doc = Json::object();
+    Json list = Json::array();
+    list.push_back(inner);
+    doc["list"] = list;
+    String text;
+    JsonWriter w(text, 2);
+    w.begin_object();
+    w.key("list");
+    w.begin_array();
+    w.value(inner);
+    w.end_array();
+    w.end_object();
+    EXPECT_EQ(text, doc.dump(2, true));
+    EXPECT_EQ(parse_ok(text.c_str()), doc);
+}
+
+TEST(JsonWriter, ScalarsAndNonFinite)
+{
+    String text;
+    JsonWriter w(text);
+    w.begin_array();
+    w.value(-5);
+    w.value(static_cast<unsigned char>(200));
+    w.value(18446744073709551615ull);
+    w.value(std::numeric_limits<double>::infinity());
+    w.value(std::nanf(""));
+    w.value(3.0);
+    w.end_array();
+    EXPECT_EQ(text, String("[-5,200,18446744073709551615,null,null,3.0]"));
+}
+
+TEST(JsonWriter, MisuseIsFatal)
+{
+    EXPECT_DEATH(
+        {
+            String t;
+            JsonWriter w(t);
+            w.begin_object();
+            w.value(1);
+        },
+        "sem chave");
+    EXPECT_DEATH(
+        {
+            String t;
+            JsonWriter w(t);
+            w.begin_array();
+            w.key("a");
+        },
+        "chave fora");
+    EXPECT_DEATH(
+        {
+            String t;
+            JsonWriter w(t);
+            w.begin_array();
+            w.end_object();
+        },
+        "end_object");
+    EXPECT_DEATH(
+        {
+            String t;
+            JsonWriter w(t);
+            w.value(1);
+            w.value(2);
+        },
+        "ja tem um valor");
 }
 
 // ================= ficheiro real =================

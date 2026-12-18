@@ -321,6 +321,8 @@ namespace ct
         bool operator!=(const Json &o) const { return !(*this == o); }
 
     private:
+        friend class JsonWriter;
+
         union Storage
         {
             bool b;

@@ -686,6 +686,44 @@ TEST(Json, EveryDoubleRoundTrips)
     }
 }
 
+TEST(Json, FloatDumpsShortestFloatText)
+{
+    EXPECT_EQ(Json(0.1f).dump(), String("0.1"));
+    EXPECT_EQ(Json(-3.7f).dump(), String("-3.7"));
+    EXPECT_EQ(Json(2.0f).dump(), String("2.0"));
+    EXPECT_EQ(Json(-0.0f).dump(), String("-0.0"));
+    EXPECT_EQ(Json(1e30f).dump(), String("1e+30"));
+    EXPECT_EQ(Json(1.17549435e-38f).dump(), String("1.1754944e-38"));
+    EXPECT_EQ(Json(static_cast<double>(0.1f)).dump(), String("0.10000000149011612"));
+
+    Json copy(Json(0.1f));
+    EXPECT_EQ(copy.dump(), String("0.1"));
+    Json moved(static_cast<Json &&>(copy));
+    EXPECT_EQ(moved.dump(), String("0.1"));
+    Json array = Json::array();
+    array.push_back(Json(0.25f));
+    array.push_back(Json(0.3f));
+    EXPECT_EQ(array.dump(), String("[0.25,0.3]"));
+
+    std::mt19937 rng(20261218);
+    int tested = 0;
+    for (int i = 0; i < 200000; ++i)
+    {
+        std::uint32_t bits = rng();
+        float v;
+        std::memcpy(&v, &bits, sizeof(v));
+        if (v != v || v == std::numeric_limits<float>::infinity() ||
+            v == -std::numeric_limits<float>::infinity())
+            continue;
+        ++tested;
+        const String text = Json(v).dump();
+        Json back = Json::parse(text.data(), text.size());
+        ASSERT_TRUE(back.is_real()) << text.c_str();
+        ASSERT_EQ(static_cast<float>(back.as_double()), v) << text.c_str();
+    }
+    EXPECT_GT(tested, 100000);
+}
+
 // ================= ficheiro real =================
 
 namespace

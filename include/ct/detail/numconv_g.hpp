@@ -66,4 +66,44 @@ namespace ct
         detail::schubfach(c, q, c == (1ull << 52) && be > 1, f, e);
         return detail::emit_decimal_at_least(o, f, e, min_limit);
     }
+
+    inline char *write_shortest_at_least(float v, char *out, int min_limit) noexcept
+    {
+        uint32_t bits;
+        memcpy(&bits, &v, sizeof(bits));
+        const bool neg = (bits >> 31) != 0;
+        const int be = static_cast<int>((bits >> 23) & 0xFF);
+        const uint32_t frac = bits & ((1u << 23) - 1);
+        if (be == 0xFF)
+            return detail::write_special(neg, frac != 0, out);
+        char *o = out;
+        if (neg)
+            *o++ = '-';
+        uint64_t c, f;
+        int q, e;
+        if (be == 0)
+        {
+            if (frac == 0)
+            {
+                *o++ = '0';
+                return o;
+            }
+            c = frac;
+            q = -149;
+        }
+        else
+        {
+            c = frac | (1u << 23);
+            q = be - 150;
+            const int mq = -q;
+            if (mq > 0 && mq < 24)
+            {
+                f = c >> mq;
+                if ((f << mq) == c)
+                    return detail::emit_decimal_at_least(o, f, 0, min_limit);
+            }
+        }
+        detail::schubfach(c, q, c == (1u << 23) && be > 1, f, e);
+        return detail::emit_decimal_at_least(o, f, e, min_limit);
+    }
 } // namespace ct

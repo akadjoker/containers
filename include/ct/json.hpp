@@ -24,10 +24,12 @@ namespace ct
         // O texto mais curto que volta exactamente ao mesmo double (ct/numconv.hpp), com ".0" se nao tiver ponto nem expoente
         // (para continuar a ser um real ao voltar a ler). O expoente aparece a partir de 10^max(15, algarismos), como com
         // o %.{15,16,17}g que se usava antes.
-        inline void json_append_double(String &out, double v)
+        template <typename F>
+        inline void json_append_real(String &out, F v)
         {
+            const double d = static_cast<double>(v);
             std::uint64_t bits;
-            std::memcpy(&bits, &v, sizeof(bits));
+            std::memcpy(&bits, &d, sizeof(bits));
             const bool neg = (bits >> 63) != 0;
 
             if (v == 0.0)
@@ -60,6 +62,8 @@ namespace ct
             if (!marcado)
                 out.append(".0", 2);
         }
+
+        inline void json_append_double(String &out, double v) { json_append_real(out, v); }
 
         inline void json_encode_utf8(String &out, std::uint32_t cp)
         {
@@ -192,7 +196,7 @@ namespace ct
 
         template <typename F,
                   typename detail::enable_if<std::is_floating_point<F>::value, int>::type = 0>
-        Json(F f) noexcept : type_(Real)
+        Json(F f) noexcept : type_(Real), single_(sizeof(F) == sizeof(float))
         {
             v_.d = static_cast<double>(f);
         }
@@ -333,6 +337,7 @@ namespace ct
 
         Storage v_;
         Type type_;
+        bool single_ = false;
 
         void destroy() noexcept;
         void steal(Json &o) noexcept; // assume que *this já foi destruído
@@ -433,6 +438,7 @@ namespace ct
     inline void Json::steal(Json &o) noexcept
     {
         type_ = o.type_;
+        single_ = o.single_;
         switch (type_)
         {
         case Str:
@@ -451,7 +457,7 @@ namespace ct
         o.v_.u = 0;
     }
 
-    inline Json::Json(const Json &o) : type_(o.type_)
+    inline Json::Json(const Json &o) : type_(o.type_), single_(o.single_)
     {
         switch (type_)
         {
@@ -917,6 +923,8 @@ namespace ct
             const double inf = (std::numeric_limits<double>::infinity)();
             if (d != d || d == inf || d == -inf) // JSON não tem NaN nem infinito
                 out.append("null", 4);
+            else if (single_)
+                detail::json_append_real(out, static_cast<float>(d));
             else
                 detail::json_append_double(out, d);
             break;

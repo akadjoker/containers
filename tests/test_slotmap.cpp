@@ -336,3 +336,89 @@ TEST(SlotMap, RandomOpsAgainstModel)
     std::printf("[          ] %zu vivos, %d inseridos no total, %zu slots\n", vivos.size(),
                 proximo, m.slot_count());
 }
+TEST(SlotMap, LayoutRestoreGivesTheSameHandles)
+{
+    std::mt19937 rng(7);
+    SlotMap<int> a;
+    SlotMap<int> b;
+    std::vector<Handle<int>> live;
+    int next = 1;
+    const auto step = [&](SlotMap<int> &m, std::vector<Handle<int>> &handles, int op, int pick)
+    {
+        if (op < 60 || handles.empty())
+            handles.push_back(m.insert(next));
+        else
+        {
+            const std::size_t at = static_cast<std::size_t>(pick) % handles.size();
+            ASSERT_TRUE(m.erase(handles[at]));
+            handles[at] = handles.back();
+            handles.pop_back();
+        }
+    };
+    std::vector<Handle<int>> liveB;
+    for (int i = 0; i < 600; ++i)
+    {
+        const int op = static_cast<int>(rng() % 100);
+        const int pick = static_cast<int>(rng());
+        step(a, live, op, pick);
+        step(b, liveB, op, pick);
+        ++next;
+    }
+    ct::Vector<std::uint32_t> layout;
+    b.save_layout(layout);
+
+    for (int i = 0; i < 400; ++i)
+    {
+        step(a, live, static_cast<int>(rng() % 100), static_cast<int>(rng()));
+        ++next;
+    }
+    for (const Handle<int> h : std::vector<Handle<int>>(live))
+        if (!b.contains(h))
+            ASSERT_TRUE(a.erase(h));
+
+    ct::Vector<Handle<int>> created;
+    ASSERT_TRUE(a.restore_layout(layout.data(), layout.size(), created));
+    for (const Handle<int> h : created)
+    {
+        ASSERT_TRUE(a.contains(h));
+        ASSERT_FALSE(b.get(h) == nullptr);
+        *a.get(h) = *b.get(h);
+    }
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_EQ(a.slot_count(), b.slot_count());
+    for (std::size_t i = 0; i < b.size(); ++i)
+    {
+        ASSERT_EQ(a.handle_at(i), b.handle_at(i));
+        ASSERT_EQ(a.items()[i], b.items()[i]);
+    }
+    for (int i = 0; i < 100; ++i)
+    {
+        const Handle<int> x = a.insert(i);
+        const Handle<int> y = b.insert(i);
+        ASSERT_EQ(x, y);
+        if (i % 3 == 0)
+        {
+            ASSERT_TRUE(a.erase(x));
+            ASSERT_TRUE(b.erase(y));
+        }
+    }
+
+    ct::Vector<std::uint32_t> again;
+    a.save_layout(again);
+    ct::Vector<Handle<int>> none;
+    ASSERT_TRUE(a.restore_layout(again.data(), again.size(), none));
+    ASSERT_EQ(none.size(), 0u);
+}
+
+TEST(SlotMap, LayoutRestoreRefusesALiveItemThatIsNotInTheLayout)
+{
+    SlotMap<int> m;
+    m.insert(1);
+    ct::Vector<std::uint32_t> layout;
+    m.save_layout(layout);
+    const Handle<int> extra = m.insert(2);
+    ct::Vector<Handle<int>> created;
+    ASSERT_FALSE(m.restore_layout(layout.data(), layout.size(), created));
+    ASSERT_TRUE(m.contains(extra));
+    ASSERT_EQ(m.size(), 2u);
+}

@@ -177,6 +177,117 @@ namespace ct
             return slots_[h.index].dense;
         }
 
+        // Allocator layout, as u32 words: slot count, live count, the generation of every slot, the
+        // slot of each dense position, free count, the free slots in the order acquire_slot takes them.
+        void save_layout(Vector<std::uint32_t> &out) const
+        {
+            out.clear();
+            out.push_back(static_cast<std::uint32_t>(slots_.size()));
+            out.push_back(static_cast<std::uint32_t>(dense_.size()));
+            for (size_type i = 0; i < slots_.size(); ++i)
+                out.push_back(slots_[i].generation);
+            for (size_type i = 0; i < owners_.size(); ++i)
+                out.push_back(owners_[i]);
+            const size_type free_at = out.size();
+            out.push_back(0);
+            std::uint32_t free_count = 0;
+            for (std::uint32_t i = free_head_; i != kNoFree; i = slots_[i].dense)
+            {
+                out.push_back(i);
+                ++free_count;
+            }
+            out[free_at] = free_count;
+        }
+
+        // Makes slots, generations, dense order and the free list equal to a saved layout. Every live
+        // item must be live in the layout with the same generation, otherwise nothing changes and the
+        // result is false. Items live in the layout but not here are default constructed and their
+        // handles are appended to created.
+        bool restore_layout(const std::uint32_t *layout, size_type words, Vector<handle_type> &created)
+        {
+            if (words < 3)
+                return false;
+            const size_type slot_count = layout[0];
+            const size_type live_count = layout[1];
+            if (words < 3 + slot_count + live_count)
+                return false;
+            const std::uint32_t *generations = layout + 2;
+            const std::uint32_t *order = generations + slot_count;
+            const size_type free_count = order[live_count];
+            if (words != 3 + slot_count + live_count + free_count ||
+                live_count + free_count != slot_count)
+                return false;
+            const std::uint32_t *free_list = order + live_count + 1;
+
+            const std::uint32_t kFree = kNoFree - 1;
+            Vector<std::uint32_t> position;
+            position.resize(slot_count, kNoFree);
+            for (size_type i = 0; i < live_count; ++i)
+            {
+                const std::uint32_t slot = order[i];
+                if (slot >= slot_count || (generations[slot] & 1u) == 0 || position[slot] != kNoFree)
+                    return false;
+                position[slot] = static_cast<std::uint32_t>(i);
+            }
+            for (size_type i = 0; i < free_count; ++i)
+            {
+                const std::uint32_t slot = free_list[i];
+                if (slot >= slot_count || (generations[slot] & 1u) != 0 || position[slot] != kNoFree)
+                    return false;
+                position[slot] = kFree;
+            }
+            for (size_type i = 0; i < owners_.size(); ++i)
+            {
+                const std::uint32_t slot = owners_[i];
+                if (slot >= slot_count || position[slot] >= kFree ||
+                    generations[slot] != slots_[slot].generation)
+                    return false;
+            }
+
+            bool same = slots_.size() == slot_count && owners_.size() == live_count;
+            for (size_type i = 0; same && i < live_count; ++i)
+                same = owners_[i] == order[i];
+            for (size_type i = 0; same && i < slot_count; ++i)
+                same = slots_[i].generation == generations[i];
+            std::uint32_t at = free_head_;
+            for (size_type i = 0; same && i < free_count; ++i)
+            {
+                same = at == free_list[i];
+                if (same)
+                    at = slots_[at].dense;
+            }
+            if (same && at == kNoFree)
+                return true;
+
+            Vector<T, Alloc> dense;
+            dense.reserve(live_count);
+            for (size_type i = 0; i < live_count; ++i)
+            {
+                const std::uint32_t slot = order[i];
+                if (slot < slots_.size() && slots_[slot].generation == generations[slot])
+                    dense.push_back(detail::move(dense_[slots_[slot].dense]));
+                else
+                {
+                    dense.emplace_back();
+                    created.push_back(handle_type(slot, generations[slot]));
+                }
+            }
+            dense_.swap(dense);
+            owners_.resize(live_count);
+            for (size_type i = 0; i < live_count; ++i)
+                owners_[i] = order[i];
+            slots_.resize(slot_count);
+            for (size_type i = 0; i < slot_count; ++i)
+            {
+                slots_[i].generation = generations[i];
+                slots_[i].dense = position[i];
+            }
+            for (size_type i = 0; i < free_count; ++i)
+                slots_[free_list[i]].dense = i + 1 < free_count ? free_list[i + 1] : kNoFree;
+            free_head_ = free_count > 0 ? free_list[0] : kNoFree;
+            return true;
+        }
+
     private:
         struct Slot
         {

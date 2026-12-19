@@ -114,6 +114,7 @@ add_executable(ct_tests
   tests/test_slotmap32.cpp
   tests/test_ptr.cpp
   tests/test_xml.cpp
+  tests/test_xml_reader.cpp
   tests/test_function.cpp
   tests/test_variant.cpp
   tests/test_limits.cpp
@@ -235,6 +236,7 @@ set(CT_PUBLIC_HEADERS
   ct/variant.hpp
   ct/vector.hpp
   ct/xml.hpp
+  ct/xml_reader.hpp
   ct/xml_stream.hpp)
 
 set(CT_HEADER_TARGETS)

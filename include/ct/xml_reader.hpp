@@ -145,24 +145,20 @@ namespace ct
         // Linha e coluna (contadas de 1, colunas em bytes) de um offset.
         void line_col(std::size_t offset, std::size_t &line, std::size_t &col)
         {
+            if (offset > n_)
+                offset = n_;
             if (offset < line_off_)
             {
                 line_off_ = 0;
                 line_no_ = 1;
+                line_start_ = 0;
             }
-            std::size_t last_nl = n_;
-            for (std::size_t k = line_off_; k < offset && k < n_; ++k)
+            for (std::size_t k = line_off_; k < offset; ++k)
                 if (s_[k] == '\n' || (s_[k] == '\r' && !(k + 1 < n_ && s_[k + 1] == '\n')))
-                    ++line_no_, last_nl = k;
-            line_off_ = offset < n_ ? offset : n_;
+                    ++line_no_, line_start_ = k + 1;
+            line_off_ = offset;
             line = line_no_;
-            std::size_t start = offset < n_ ? offset : n_;
-            if (last_nl != n_)
-                start = last_nl + 1;
-            else
-                while (start > 0 && s_[start - 1] != '\n' && s_[start - 1] != '\r')
-                    --start;
-            col = offset - start + 1;
+            col = offset - line_start_ + 1;
         }
 
     private:
@@ -196,7 +192,7 @@ namespace ct
         bool pending_end_, self_closing_, root_seen_, doctype_seen_ = false, failed_ = false;
         std::size_t attr_count_, prefix_len_;
         int standalone_;
-        std::size_t line_off_, line_no_;
+        std::size_t line_off_, line_no_, line_start_ = 0;
         String name_, uri_, data_, public_id_, system_id_, version_, encoding_;
         Vector<Attribute> attrs_;
         Vector<Binding> bindings_;

@@ -295,7 +295,7 @@ namespace ct
             std::uint32_t generation; 
         };
 
-        static const std::uint32_t kNoFree = 0xFFFFFFFFu;
+        static constexpr std::uint32_t kNoFree = 0xFFFFFFFFu;
 
         std::uint32_t acquire_slot()
         {

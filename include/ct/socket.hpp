@@ -260,7 +260,14 @@ namespace ct
                 if (err) *err = error_;
                 return false;
             }
+#if defined(_WIN32)
+            // On Windows SO_REUSEADDR lets two programs listen on one port at
+            // once, and TIME_WAIT does not hold a port: ask for it alone.
+            int alone = 1;
+            setsockopt(fd_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&alone), sizeof(alone));
+#else
             set_reuse_addr();
+#endif
             if (!checked(::bind(fd_, reinterpret_cast<const sockaddr *>(&a.storage_), a.len_)))
             {
                 if (err) *err = error_;

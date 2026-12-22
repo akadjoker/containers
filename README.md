@@ -98,7 +98,8 @@ itself (GoogleTest is fetched only to build the test suite).
 | [socket_stream.hpp](include/ct/socket_stream.hpp) | `SocketStream` | Blocking TCP adapter for `Stream` |
 | [http.hpp](include/ct/http.hpp) | `HttpRequest`, `HttpResponse`, `HttpParser` | Incremental HTTP/1.0 and HTTP/1.1 protocol layer. `reset()` after `Done` drops the finished message and keeps the bytes that follow it, in the middle of a message it keeps everything received so far, after an `Error` it discards the buffer. Requests are parsed strictly (no `Content-Length` with `Transfer-Encoding`, only a final `chunked`); responses follow RFC 9112 (other transfer codings are read until close, `Transfer-Encoding` wins over `Content-Length`). Decoded request paths keep `%2F` and `%25` encoded and reject control bytes |
 | [http_client.hpp](include/ct/http_client.hpp) | `HttpClient` | Blocking HTTP/HTTPS client (`https://` URLs or port 443 use `TlsSocket`; `request_tls` takes the host name and an optional `TlsConfig`). No redirect following |
-| [http_server.hpp](include/ct/http_server.hpp) | `HttpServer` | Poll-based HTTP server with routes and static files |
+| [http_server.hpp](include/ct/http_server.hpp) | `HttpServer` | Poll-based HTTP server with routes, static files and answers that come later from another thread |
+| [secret.hpp](include/ct/secret.hpp) | `random_bytes`, `random_hex`, `write_secret_file`, `secret_equal` | Random bytes of the system, a file only the user reads, a comparison in constant time |
 | [ini.hpp](include/ct/ini.hpp) | `Ini` | INI settings parser/serializer with typed getters and file IO. Values are plain text with no escapes and no inline comments; a value that starts with `"` and ends with the matching `"` is unquoted (`""` is a literal quote, line breaks are allowed inside), anything else is kept verbatim, and `dump()` quotes only what would not survive a round trip |
 
 ## Changes that can break callers

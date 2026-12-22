@@ -215,6 +215,7 @@ set(CT_PUBLIC_HEADERS
   ct/rectpacker.hpp
   ct/jsregex.hpp
   ct/regex.hpp
+  ct/secret.hpp
   ct/socket.hpp
   ct/socket_stream.hpp
   ct/soup.hpp

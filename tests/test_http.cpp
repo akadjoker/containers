@@ -1,6 +1,7 @@
 #include <ct/http.hpp>
 #include <ct/http_client.hpp>
 #include <ct/http_server.hpp>
+#include <ct/secret.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -266,6 +267,95 @@ TEST(HttpServer, HeadUsesGetRoutesWithoutBodyAndBadInputGets400)
     EXPECT_NE(pipelined.find("HTTP/1.1 200 OK\r\n"), ct::String::npos) << pipelined.c_str();
     EXPECT_TRUE(pipelined.ends_with("\r\n\r\n8")) << pipelined.c_str();
     server.stop(); loop.join();
+}
+
+TEST(HttpServer, DeferredAnswersComeFromAnotherThreadAndAGoneClientIsTold)
+{
+    ct::Address address; ASSERT_TRUE(ct::Address::parse("127.0.0.1", 0, address));
+    ct::HttpServer server;
+    server.set_idle_timeout_ms(50);
+    ct::Mutex mutex;
+    ct::Vector<std::uint64_t> waiting, abandoned;
+    server.route("GET", "/now", [](const ct::HttpRequest &, ct::HttpResponse &response) { response.text("now"); });
+    server.route_deferred("GET", "/later/:id", [&](const ct::HttpRequest &request, ct::HttpResponse &response, std::uint64_t ticket) {
+        if (request.param("id") == "0") { response.text("at once"); return true; }
+        ct::LockGuard guard(mutex);
+        waiting.push_back(ticket);
+        return false;
+    });
+    server.on_abandoned([&](std::uint64_t ticket) { ct::LockGuard guard(mutex); abandoned.push_back(ticket); });
+    ct::NetError error = {"", 0};
+    if (!server.listen(address, &error)) GTEST_SKIP() << "HTTP server test port unavailable";
+    address = server.local_address();
+    std::thread loop([&] { while (server.running()) server.poll(10000); });
+    const auto take = [&](ct::Vector<std::uint64_t> &from) {
+        for (int i = 0; i < 2000; ++i)
+        {
+            {
+                ct::LockGuard guard(mutex);
+                if (!from.empty()) { const std::uint64_t ticket = from[0]; from.erase(from.begin()); return ticket; }
+            }
+            ct::Thread::sleep_ms(1);
+        }
+        return std::uint64_t(0);
+    };
+
+    ct::String first;
+    /* the second request comes with the first, and is answered after it */
+    std::thread client([&] { first = raw_exchange(address, "GET /later/1 HTTP/1.1\r\nHost: x\r\n\r\nGET /now HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); });
+    const std::uint64_t ticket = take(waiting);
+    ASSERT_NE(ticket, 0u);
+    /* the others go on meanwhile, and no idle timeout closes the one that waits */
+    EXPECT_TRUE(raw_exchange(address, "GET /later/0 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").ends_with("at once"));
+    ct::Thread::sleep_ms(120);
+    EXPECT_TRUE(raw_exchange(address, "GET /now HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").ends_with("now"));
+    ct::HttpResponse late;
+    late.text("late");
+    server.respond(ticket, late);
+    client.join();
+    EXPECT_NE(first.find("\r\n\r\nlateHTTP/1.1 200 OK\r\n"), ct::String::npos) << first.c_str();
+    EXPECT_TRUE(first.ends_with("\r\n\r\nnow")) << first.c_str();
+
+    {
+        ct::TcpStream gone;
+        ASSERT_TRUE(gone.connect(address));
+        ASSERT_TRUE(gone.send_all("GET /later/2 HTTP/1.1\r\nHost: x\r\n\r\n"));
+        const std::uint64_t left = take(waiting);
+        ASSERT_NE(left, 0u);
+        gone.close();
+        EXPECT_EQ(take(abandoned), left);
+        server.respond(left, late);
+    }
+    EXPECT_TRUE(raw_exchange(address, "GET /now HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").ends_with("now"));
+
+    /* one port, one server */
+    ct::HttpServer second;
+    EXPECT_FALSE(second.listen(address, &error));
+    server.stop(); server.wake(); loop.join();
+}
+
+TEST(Secret, RandomFileAndComparison)
+{
+    const ct::String a = ct::random_hex(16), b = ct::random_hex(16);
+    EXPECT_EQ(a.size(), 32u);
+    EXPECT_NE(a, b);
+    EXPECT_TRUE(ct::secret_equal(a, ct::String(a)));
+    EXPECT_FALSE(ct::secret_equal(a, b));
+    EXPECT_FALSE(ct::secret_equal(a, a.substr(0, 31)));
+    EXPECT_FALSE(ct::secret_equal("", a));
+    EXPECT_FALSE(ct::secret_equal(a, ""));
+#if !defined(_WIN32)
+    const char *path = "ct_secret_test.txt";
+    ASSERT_TRUE(ct::File::write_all(path, "x", 1));
+    ASSERT_TRUE(ct::write_secret_file(path, a));
+    struct stat info;
+    ASSERT_EQ(::stat(path, &info), 0);
+    EXPECT_EQ(info.st_mode & 0777, 0600u);
+    ct::Vector<std::uint8_t> bytes;
+    ASSERT_TRUE(ct::File::read_all(path, bytes));
+    EXPECT_EQ(ct::String(reinterpret_cast<const char *>(bytes.data()), bytes.size()), a);
+    ::remove(path);
+#endif
 }
 
 TEST(HttpServer, BodyOverTheLimitGets413ThatSaysTheLimitAndTheRestIsDrained)

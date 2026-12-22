@@ -221,7 +221,7 @@ namespace ct
 
             const std::uint32_t kFree = kNoFree - 1;
             Vector<std::uint32_t> position;
-            position.resize(slot_count, kNoFree);
+            position.resize(slot_count, static_cast<std::uint32_t>(kNoFree));
             for (size_type i = 0; i < live_count; ++i)
             {
                 const std::uint32_t slot = order[i];

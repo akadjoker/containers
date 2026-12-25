@@ -115,6 +115,14 @@ namespace ct
             bindings_.push_back(detail::move(b));
         }
 
+        // As entidades que o documento nao declara (as do HTML num XHTML): find(name, out, user) acrescenta a out o texto que
+        // a entidade vale, tal e qual, e diz se a conhece.
+        void set_entities(bool (*find)(StringView name, String &out, void *user), void *user)
+        {
+            find_entity_ = find;
+            find_user_ = user;
+        }
+
         Event next();
 
         // StartElement / EndElement: o nome qualificado, o prefixo, o local, o namespace (vazio = nenhum).
@@ -201,6 +209,8 @@ namespace ct
         Problem error_;
         Vector<Problem> problems_;
         std::size_t expanded_ = 0;
+        bool (*find_entity_)(StringView, String &, void *) = nullptr;
+        void *find_user_ = nullptr;
 
         static bool is_ws(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
         static bool name_start(char c)
@@ -328,7 +338,7 @@ namespace ct
                     if (failed_)
                         return;
                 }
-                else
+                else if (!find_entity_ || !find_entity_(nm, out, find_user_))
                     return fail_with(Err::EntityUndefined, offset, nm, StringView(), 0, 0);
                 k = e;
             }
@@ -411,6 +421,8 @@ namespace ct
                     return;
                 return;
             }
+            if (find_entity_ && find_entity_(nm, out, find_user_))
+                return;
             return fail_with(Err::EntityUndefined, i_, nm, StringView(), 0, 0);
         }
         // Um caracter que o XML nao deixa (os de controlo; o resto do UTF-8 passa como esta).

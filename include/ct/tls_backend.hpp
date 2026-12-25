@@ -7,10 +7,20 @@
 #include "socket.hpp"
 #include "vector.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <wincrypt.h>
+// wincrypt.h makes macros of names that OpenSSL and BoringSSL give to types.
+#undef X509_NAME
+#undef X509_EXTENSIONS
+#undef X509_CERT_PAIR
+#undef PKCS7_SIGNER_INFO
+#undef OCSP_REQUEST
+#undef OCSP_RESPONSE
+#else
 #include <dirent.h>
 #include <sys/stat.h>
 #endif
@@ -100,7 +110,8 @@ namespace ct
 
         // PEM certificates from ca_file / ca_dir, or from the platform store when neither is set.
         // Linux: the first existing bundle of bundle_candidates(); Android: every file of
-        // /system/etc/security/cacerts/.  Windows and macOS are not implemented (load fails).
+        // /system/etc/security/cacerts/; Windows: the ROOT and CA stores of the user and the machine
+        // (link crypt32).  macOS is not implemented (load fails).
         struct SystemCaStore
         {
             static const char *const *bundle_candidates() noexcept
@@ -153,6 +164,10 @@ namespace ct
                     const String bundle = find_bundle();
                     if (bundle.empty()) return fail("no CA bundle found", "");
                     return feed_file(bundle.c_str()) ? true : fail("cannot load ", bundle.c_str());
+#elif defined(_WIN32)
+                    const bool roots = feed_store("ROOT", sink);
+                    feed_store("CA", sink);
+                    return roots ? true : fail("no certificates in the Windows store", "");
 #else
                     return fail("system CA store not implemented on this platform", "");
 #endif
@@ -163,6 +178,44 @@ namespace ct
             }
 
         private:
+#if defined(_WIN32)
+            // A certificate with a list of uses is only taken when the list has server authentication.
+            static bool for_servers(PCCERT_CONTEXT cert)
+            {
+                DWORD size = 0;
+                if (!CertGetEnhancedKeyUsage(cert, 0, nullptr, &size)) return GetLastError() == static_cast<DWORD>(CRYPT_E_NOT_FOUND);
+                Vector<unsigned char> buffer;
+                buffer.resize(size + sizeof(void *));
+                void *aligned = buffer.data() + (sizeof(void *) - reinterpret_cast<std::uintptr_t>(buffer.data()) % sizeof(void *)) % sizeof(void *);
+                CERT_ENHKEY_USAGE *usage = static_cast<CERT_ENHKEY_USAGE *>(aligned);
+                SetLastError(0);
+                if (!CertGetEnhancedKeyUsage(cert, 0, usage, &size)) return false;
+                if (!usage->cUsageIdentifier) return GetLastError() == static_cast<DWORD>(CRYPT_E_NOT_FOUND);
+                for (DWORD i = 0; i < usage->cUsageIdentifier; ++i)
+                    if (std::strcmp(usage->rgpszUsageIdentifier[i], szOID_PKIX_KP_SERVER_AUTH) == 0) return true;
+                return false;
+            }
+            template <class Sink>
+            static bool feed_store(const char *name, Sink &sink)
+            {
+                HCERTSTORE store = CertOpenSystemStoreA(0, name);
+                if (!store) return false;
+                bool any = false;
+                Vector<char> pem;
+                for (PCCERT_CONTEXT cert = nullptr; (cert = CertEnumCertificatesInStore(store, cert)) != nullptr;)
+                {
+                    if (!(cert->dwCertEncodingType & X509_ASN_ENCODING) || !for_servers(cert)) continue;
+                    DWORD size = 0;
+                    if (!CryptBinaryToStringA(cert->pbCertEncoded, cert->cbCertEncoded, CRYPT_STRING_BASE64HEADER, nullptr, &size)) continue;
+                    pem.resize(size + 1);
+                    if (!CryptBinaryToStringA(cert->pbCertEncoded, cert->cbCertEncoded, CRYPT_STRING_BASE64HEADER, pem.data(), &size)) continue;
+                    pem[size] = '\0';
+                    if (sink(static_cast<const char *>(pem.data()), static_cast<std::size_t>(size) + 1)) any = true;
+                }
+                CertCloseStore(store, 0);
+                return any;
+            }
+#endif
             template <class Feed>
             static bool feed_directory(const char *dir, Feed &feed)
             {

@@ -6,7 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__GLIBCXX__)
+// So sao precisas as etiquetas dos iteradores; o <iterator> da libstdc++ traz <string> e <ios> atras.
+#include <bits/stl_iterator_base_types.h>
+#else
 #include <iterator>
+#endif
 #include <limits>
 #include <locale.h>
 #include <new> 

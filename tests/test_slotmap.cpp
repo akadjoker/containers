@@ -373,8 +373,12 @@ TEST(SlotMap, LayoutRestoreGivesTheSameHandles)
         ++next;
     }
     for (const Handle<int> h : std::vector<Handle<int>>(live))
+    {
         if (!b.contains(h))
+        {
             ASSERT_TRUE(a.erase(h));
+        }
+    }
 
     ct::Vector<Handle<int>> created;
     ASSERT_TRUE(a.restore_layout(layout.data(), layout.size(), created));

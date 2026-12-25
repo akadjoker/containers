@@ -328,4 +328,8 @@ namespace ct
         std::uint32_t free_head_;
     };
 
+    // C++14: resize(n, kNoFree) recebe por referencia, a constante precisa de definicao
+    template <typename T, typename Alloc>
+    constexpr std::uint32_t SlotMap<T, Alloc>::kNoFree;
+
 } 

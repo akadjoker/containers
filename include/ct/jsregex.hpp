@@ -453,6 +453,15 @@ namespace ct
                     }
                     ct::sort(pairs_.begin(), pairs_.end());
                     domain_.norm();
+                    for (std::size_t i = 0; i < pairs_.size(); ++i)
+                    {
+                        const std::uint64_t y = pairs_[i] >> 32;
+                        const std::size_t g = i && (pairs_[i - 1] >> 32) == y ? static_cast<std::uint32_t>(groups_.back()) : i;
+                        if (g == i)
+                            groups_.push_back(y << 32 | g);
+                        groups_.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(pairs_[i])) << 32 | g);
+                    }
+                    ct::sort(groups_.begin(), groups_.end());
                 }
 
                 const CharSet &domain() const noexcept { return domain_; }
@@ -474,25 +483,32 @@ namespace ct
                         out.push_back(static_cast<std::uint32_t>(pairs_[lo]));
                 }
 
+                /* Only the characters of s that have another case are looked at: [a-z] asks 26 of them, not all there are */
                 void closure(CharSet &s) const
                 {
                     CharSet add;
-                    std::size_t i = 0, n = pairs_.size();
-                    while (i < n)
+                    for (std::size_t k = 0; k < s.r.size(); ++k)
                     {
-                        std::uint32_t y = static_cast<std::uint32_t>(pairs_[i] >> 32);
-                        std::size_t j = i;
-                        bool any = s.contains(y);
-                        for (; j < n && (pairs_[j] >> 32) == y; ++j)
-                            if (!any && s.contains(static_cast<std::uint32_t>(pairs_[j])))
-                                any = true;
-                        if (any)
+                        const Range in = s.r[k];
+                        std::size_t lo = 0, hi = groups_.size();
+                        while (lo < hi)
                         {
-                            add.add(y, y);
-                            for (std::size_t k = i; k < j; ++k)
-                                add.add(static_cast<std::uint32_t>(pairs_[k]), static_cast<std::uint32_t>(pairs_[k]));
+                            const std::size_t mid = (lo + hi) >> 1;
+                            if (static_cast<std::uint32_t>(groups_[mid] >> 32) < in.lo)
+                                lo = mid + 1;
+                            else
+                                hi = mid;
                         }
-                        i = j;
+                        for (; lo < groups_.size() && static_cast<std::uint32_t>(groups_[lo] >> 32) <= in.hi; ++lo)
+                        {
+                            std::size_t g = static_cast<std::uint32_t>(groups_[lo]);
+                            const std::uint32_t y = static_cast<std::uint32_t>(pairs_[g] >> 32);
+                            if (y < in.lo || y > in.hi)
+                                add.add(y, y);
+                            for (; g < pairs_.size() && static_cast<std::uint32_t>(pairs_[g] >> 32) == y; ++g)
+                                if (const std::uint32_t x = static_cast<std::uint32_t>(pairs_[g]); x < in.lo || x > in.hi)
+                                    add.add(x, x);
+                        }
                     }
                     s.add(add);
                     s.norm();
@@ -517,7 +533,8 @@ namespace ct
 
             private:
                 bool unicode_;
-                Vector<std::uint64_t> pairs_;
+                Vector<std::uint64_t> pairs_;  // the character of a group that stands for it << 32 | another one of it
+                Vector<std::uint64_t> groups_; // a character that is in a group << 32 | where the group begins in pairs_
                 CharSet domain_;
             };
 

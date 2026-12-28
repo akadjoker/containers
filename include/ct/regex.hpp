@@ -2417,7 +2417,8 @@ namespace ct
 
         bool match(StringView text, Match *m = nullptr, std::size_t pos = 0) const;
         bool fullmatch(StringView text, Match *m = nullptr, std::size_t pos = 0) const;
-        bool search(StringView text, Match *m = nullptr, std::size_t pos = 0) const;
+        // must_advance: an empty match at pos is not taken (what follows an empty match ending there)
+        bool search(StringView text, Match *m = nullptr, std::size_t pos = 0, bool must_advance = false) const;
 
         Vector<Match> finditer(StringView text, std::size_t pos = 0) const;
         Vector<String> findall(StringView text, std::size_t pos = 0) const;
@@ -2442,6 +2443,41 @@ namespace ct
         }
 
         static String escape(StringView s);
+
+        // fn(match) for every match, as finditer, without keeping them; count 0 is all
+        template <typename F>
+        void for_each_match(StringView text, std::size_t pos, std::size_t count, F &&fn) const
+        {
+            require_valid();
+            detail::re::Runner r(prog_, text);
+            std::size_t st = pos < text.size() ? pos : text.size();
+            bool must_advance = false;
+            std::size_t done = 0;
+            Match m;
+            while (st <= text.size())
+            {
+                std::size_t ms, me;
+                if (!r.search(st, must_advance, ms, me))
+                    break;
+                fill(m, text, r.caps());
+                fn(static_cast<const Match &>(m));
+                ++done;
+                if (count && done >= count)
+                    break;
+                must_advance = (ms == me);
+                st = me;
+            }
+        }
+
+        struct Piece
+        {
+            int group;
+            String lit;
+        };
+
+        // The replacement of sub as pieces: a literal (group < 0) or a group. False with err filled when it is no valid
+        // one; without err that is fatal, as in sub.
+        bool parse_template(StringView repl, Vector<Piece> &pieces, Error *err = nullptr) const;
 
     private:
         String pattern_;
@@ -2475,37 +2511,6 @@ namespace ct
             return true;
         }
 
-        template <typename F>
-        void for_each_match(StringView text, std::size_t pos, std::size_t count, F &&fn) const
-        {
-            require_valid();
-            detail::re::Runner r(prog_, text);
-            std::size_t st = pos < text.size() ? pos : text.size();
-            bool must_advance = false;
-            std::size_t done = 0;
-            Match m;
-            while (st <= text.size())
-            {
-                std::size_t ms, me;
-                if (!r.search(st, must_advance, ms, me))
-                    break;
-                fill(m, text, r.caps());
-                fn(static_cast<const Match &>(m));
-                ++done;
-                if (count && done >= count)
-                    break;
-                must_advance = (ms == me);
-                st = me;
-            }
-        }
-
-        struct Piece
-        {
-            int group;
-            String lit;
-        };
-
-        void parse_template(StringView repl, Vector<Piece> &pieces) const;
     };
 
     inline std::size_t Match::index(StringView name) const
@@ -2555,14 +2560,14 @@ namespace ct
         return run_anchored(text, m, pos, true);
     }
 
-    inline bool Regex::search(StringView text, Match *m, std::size_t pos) const
+    inline bool Regex::search(StringView text, Match *m, std::size_t pos, bool must_advance) const
     {
         require_valid();
         if (pos > text.size())
             pos = text.size();
         detail::re::Runner r(prog_, text);
         std::size_t ms, me;
-        if (!r.search(pos, false, ms, me))
+        if (!r.search(pos, must_advance, ms, me))
             return false;
         if (m)
             fill(*m, text, r.caps());
@@ -2603,13 +2608,23 @@ namespace ct
         return out;
     }
 
-    inline void Regex::parse_template(StringView repl, Vector<Piece> &pieces) const
+    // CPython's sre parse_template: the same escapes, errors and positions.
+    inline bool Regex::parse_template(StringView repl, Vector<Piece> &pieces, Error *err) const
     {
         Piece cur;
         cur.group = -1;
         const char *p = repl.data();
         std::size_t n = repl.size();
         std::size_t i = 0;
+        if (err)
+            *err = Error();
+        auto fail = [&](const char *message, std::size_t at) -> bool {
+            if (!err)
+                detail::fatal(message);
+            err->message = message;
+            err->offset = at;
+            return false;
+        };
         auto flush = [&]() {
             if (!cur.lit.empty())
             {
@@ -2617,6 +2632,24 @@ namespace ct
                 cur.lit.clear();
             }
         };
+        auto group = [&](std::size_t g) {
+            flush();
+            Piece gp;
+            gp.group = static_cast<int>(g);
+            pieces.push_back(gp);
+        };
+        // an octal escape is a code point, up to 0o377
+        auto code = [&](std::uint32_t v) {
+            if (v < 0x80)
+                cur.lit.push_back(static_cast<char>(v));
+            else
+            {
+                cur.lit.push_back(static_cast<char>(0xC0 | (v >> 6)));
+                cur.lit.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+            }
+        };
+        auto octal = [](char c) { return c >= '0' && c <= '7'; };
+        auto digit = [](char c) { return c >= '0' && c <= '9'; };
         while (i < n)
         {
             char c = p[i++];
@@ -2625,77 +2658,77 @@ namespace ct
                 cur.lit.push_back(c);
                 continue;
             }
+            const std::size_t at = i - 1;
             if (i >= n)
-                detail::fatal("ct::Regex::sub: bad escape (end of pattern)");
+                return fail("bad escape (end of pattern)", at);
             char e = p[i++];
-            if (e >= '0' && e <= '9')
+            if (e == '0')
             {
-                int g = e - '0';
-                if (e == '0')
+                std::uint32_t v = 0;
+                for (int k = 0; k < 2 && i < n && octal(p[i]); ++k)
+                    v = v * 8 + static_cast<std::uint32_t>(p[i++] - '0');
+                code(v);
+                continue;
+            }
+            if (digit(e))
+            {
+                std::size_t g = static_cast<std::size_t>(e - '0');
+                if (i < n && digit(p[i]))
                 {
-                    std::uint32_t v = 0;
-                    int k = 0;
-                    while (k < 2 && i < n && p[i] >= '0' && p[i] <= '7')
+                    const char second = p[i++];
+                    if (octal(e) && octal(second) && i < n && octal(p[i]))
                     {
-                        v = v * 8 + static_cast<std::uint32_t>(p[i] - '0');
-                        ++i;
-                        ++k;
+                        const std::uint32_t v = static_cast<std::uint32_t>((e - '0') * 64 + (second - '0') * 8 + (p[i++] - '0'));
+                        if (v > 0377)
+                            return fail("octal escape value outside of range 0-0o377", at);
+                        code(v);
+                        continue;
                     }
-                    cur.lit.push_back(static_cast<char>(v));
-                    continue;
+                    g = g * 10 + static_cast<std::size_t>(second - '0');
                 }
-                if (i < n && p[i] >= '0' && p[i] <= '9')
-                {
-                    g = g * 10 + (p[i] - '0');
-                    ++i;
-                }
-                if (g > static_cast<int>(prog_.ngroups))
-                    detail::fatal("ct::Regex::sub: invalid group reference");
-                flush();
-                Piece gp;
-                gp.group = g;
-                pieces.push_back(gp);
+                if (g > prog_.ngroups)
+                    return fail("invalid group reference", at + 1);
+                group(g);
                 continue;
             }
             if (e == 'g')
             {
                 if (i >= n || p[i] != '<')
-                    detail::fatal("ct::Regex::sub: missing <");
-                ++i;
-                std::size_t start = i;
+                    return fail("missing <", i);
+                const std::size_t start = ++i;
                 while (i < n && p[i] != '>')
                     ++i;
                 if (i >= n)
-                    detail::fatal("ct::Regex::sub: missing >, unterminated name");
+                    return fail(start >= n ? "missing group name" : "missing >, unterminated name", start);
                 StringView name(p + start, i - start);
                 ++i;
                 if (name.empty())
-                    detail::fatal("ct::Regex::sub: missing group name");
-                int g;
-                bool numeric = true;
+                    return fail("missing group name", start);
+                bool numeric = true, identifier = !digit(name[0]);
                 for (std::size_t k = 0; k < name.size(); ++k)
-                    if (!detail::re::is_digit(static_cast<unsigned char>(name[k])))
-                        numeric = false;
+                {
+                    const unsigned char u = static_cast<unsigned char>(name[k]);
+                    numeric = numeric && digit(name[k]);
+                    identifier = identifier && (u >= 0x80 || detail::re::is_word(u));
+                }
                 if (numeric)
                 {
-                    g = 0;
+                    std::size_t g = 0;
                     for (std::size_t k = 0; k < name.size(); ++k)
                     {
-                        g = g * 10 + (name[k] - '0');
-                        if (g > static_cast<int>(prog_.ngroups))
-                            detail::fatal("ct::Regex::sub: invalid group reference");
+                        g = g * 10 + static_cast<std::size_t>(name[k] - '0');
+                        if (g > prog_.ngroups)
+                            return fail("invalid group reference", start);
                     }
+                    group(g);
+                    continue;
                 }
-                else
-                {
-                    g = group_index(name);
-                    if (g < 0)
-                        detail::fatal("ct::Regex::sub: unknown group name");
-                }
-                flush();
-                Piece gp;
-                gp.group = g;
-                pieces.push_back(gp);
+                if (!identifier)
+                    return fail("bad character in group name", start);
+                const int g = group_index(name);
+                if (g < 0)
+                    return fail("unknown group name", start);
+                group(static_cast<std::size_t>(g));
                 continue;
             }
             char out;
@@ -2726,8 +2759,8 @@ namespace ct
                 out = '\\';
                 break;
             default:
-                if (detail::re::is_word(static_cast<unsigned char>(e)))
-                    detail::fatal("ct::Regex::sub: bad escape");
+                if ((e >= 'a' && e <= 'z') || (e >= 'A' && e <= 'Z'))
+                    return fail("bad escape", at);
                 cur.lit.push_back('\\');
                 out = e;
                 break;
@@ -2735,6 +2768,7 @@ namespace ct
             cur.lit.push_back(out);
         }
         flush();
+        return true;
     }
 
     inline String Regex::sub(StringView text, StringView repl, std::size_t count) const

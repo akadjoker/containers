@@ -264,10 +264,7 @@ namespace ct
                 return lo;
             }
 
-            inline unsigned general_category(std::uint32_t cp) noexcept
-            {
-                return UT::kGcVal[count_le(UT::kGcStart, uni::kGcRuns, cp) - 1];
-            }
+            using ::ct::unicode::general_category;
 
             inline CharSet gc_set(std::uint32_t mask)
             {

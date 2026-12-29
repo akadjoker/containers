@@ -3,7 +3,17 @@
 #include "detail/utils.hpp"
 #include "span.hpp"
 #include "string.hpp"
+#include "unicode.hpp"
 #include "vector.hpp"
+
+// CT_RE_CHECK_CAPS (so para depurar o motor) muda o corpo de funcoes inline: entra no nome do tipo do motor
+#if defined(CT_RE_CHECK_CAPS)
+#define CT_ABI_RECHECK_BEGIN inline namespace abi_re_check_caps {
+#define CT_ABI_RECHECK_END }
+#else
+#define CT_ABI_RECHECK_BEGIN
+#define CT_ABI_RECHECK_END
+#endif
 
 namespace ct
 {
@@ -40,6 +50,96 @@ namespace ct
             {
                 return (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp;
             }
+
+            // The predicates of CPython's str patterns (_sre.c): str.isalnum, str.isdecimal and str.isspace
+            inline bool uni_word(std::uint32_t cp) noexcept
+            {
+                if (cp < 128)
+                    return is_word(static_cast<unsigned char>(cp));
+                const unsigned gc = unicode::general_category(cp);
+                return (gc >= 5 && gc <= 9) || (gc >= 13 && gc <= 15); // L* and N*
+            }
+
+            inline bool uni_digit(std::uint32_t cp) noexcept
+            {
+                if (cp < 128)
+                    return is_digit(static_cast<unsigned char>(cp));
+                return unicode::general_category(cp) == 13; // Nd
+            }
+
+            inline bool uni_space(std::uint32_t cp) noexcept
+            {
+                if (cp < 128)
+                    return cp == ' ' || (cp >= 9 && cp <= 13) || (cp >= 28 && cp <= 31);
+                return cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+                       cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+            }
+
+            // The simple lower case of UnicodeData, as _sre takes it. ct's table leaves U+0130 to its full mapping.
+            inline std::uint32_t uni_lower(std::uint32_t cp) noexcept
+            {
+                return cp == 0x130 ? 'i' : unicode::simple_lower(cp);
+            }
+
+            // _sre.unicode_iscased: a simple lower or upper case of its own, or an upper case of several characters
+            inline bool uni_cased(std::uint32_t cp) noexcept
+            {
+                if (uni_lower(cp) != cp || unicode::simple_upper(cp) != cp)
+                    return true;
+                std::size_t idx;
+                return unicode::impl::find_exact(unicode::impl::UT::kSpUpCp, unicode::impl::uni::kSpecialUpper, cp, idx);
+            }
+
+            // fn(c, mapped) for every c of [lo, hi] that the table maps
+            template <typename F>
+            inline void each_mapped(const ::ct::detail::uni::CaseRange *t, std::size_t n, std::uint32_t lo, std::uint32_t hi, F &&fn)
+            {
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    if (t[i].hi < lo || t[i].lo > hi)
+                        continue;
+                    std::uint32_t c = t[i].lo > lo ? t[i].lo : lo;
+                    if (t[i].step == 2 && ((c - t[i].lo) & 1u))
+                        ++c;
+                    for (; c <= hi && c <= t[i].hi; c += t[i].step)
+                        fn(c, static_cast<std::uint32_t>(static_cast<std::int64_t>(c) + t[i].delta));
+                }
+            }
+
+            inline bool any_cased(std::uint32_t lo, std::uint32_t hi)
+            {
+                if (lo == hi)
+                    return uni_cased(lo);
+                if (hi > 0xFFFF || (lo <= 0x130 && hi >= 0x130))
+                    return true;
+                bool found = false;
+                auto mark = [&](std::uint32_t, std::uint32_t) { found = true; };
+                each_mapped(unicode::impl::UT::kLower, unicode::impl::uni::kLowerRanges, lo, hi, mark);
+                each_mapped(unicode::impl::UT::kUpper, unicode::impl::uni::kUpperRanges, lo, hi, mark);
+                for (std::size_t i = 0; !found && i < unicode::impl::uni::kSpecialUpper; ++i)
+                    found = unicode::impl::UT::kSpUpCp[i] >= lo && unicode::impl::UT::kSpUpCp[i] <= hi;
+                return found;
+            }
+
+            // CPython's re/_casefix.py (_EXTRA_CASES): lower case characters that share their upper case
+            struct CaseFix
+            {
+                std::uint16_t from, to;
+            };
+
+            static constexpr CaseFix kCaseFix[] = {
+                {0x0069, 0x0131}, {0x0073, 0x017F}, {0x00B5, 0x03BC}, {0x0131, 0x0069}, {0x017F, 0x0073},
+                {0x0345, 0x03B9}, {0x0345, 0x1FBE}, {0x0390, 0x1FD3}, {0x03B0, 0x1FE3}, {0x03B2, 0x03D0},
+                {0x03B5, 0x03F5}, {0x03B8, 0x03D1}, {0x03B9, 0x0345}, {0x03B9, 0x1FBE}, {0x03BA, 0x03F0},
+                {0x03BC, 0x00B5}, {0x03C0, 0x03D6}, {0x03C1, 0x03F1}, {0x03C2, 0x03C3}, {0x03C3, 0x03C2},
+                {0x03C6, 0x03D5}, {0x03D0, 0x03B2}, {0x03D1, 0x03B8}, {0x03D5, 0x03C6}, {0x03D6, 0x03C0},
+                {0x03F0, 0x03BA}, {0x03F1, 0x03C1}, {0x03F5, 0x03B5}, {0x0432, 0x1C80}, {0x0434, 0x1C81},
+                {0x043E, 0x1C82}, {0x0441, 0x1C83}, {0x0442, 0x1C84}, {0x0442, 0x1C85}, {0x044A, 0x1C86},
+                {0x0463, 0x1C87}, {0x1C80, 0x0432}, {0x1C81, 0x0434}, {0x1C82, 0x043E}, {0x1C83, 0x0441},
+                {0x1C84, 0x0442}, {0x1C84, 0x1C85}, {0x1C85, 0x0442}, {0x1C85, 0x1C84}, {0x1C86, 0x044A},
+                {0x1C87, 0x0463}, {0x1C88, 0xA64B}, {0x1E61, 0x1E9B}, {0x1E9B, 0x1E61}, {0x1FBE, 0x0345},
+                {0x1FBE, 0x03B9}, {0x1FD3, 0x0390}, {0x1FE3, 0x03B0}, {0xA64B, 0x1C88}, {0xFB05, 0xFB06},
+                {0xFB06, 0xFB05}};
 
             inline std::size_t utf8_decode(const char *s, std::size_t n, std::size_t i, std::uint32_t &cp) noexcept
             {
@@ -136,19 +236,35 @@ namespace ct
                 return true;
             }
 
+            // the escapes \d \w \s and their negations, in a class
+            enum Category : std::uint8_t
+            {
+                Cat_Digit = 1,
+                Cat_NotDigit = 2,
+                Cat_Word = 4,
+                Cat_NotWord = 8,
+                Cat_Space = 16,
+                Cat_NotSpace = 32
+            };
+
+            // Below 128 the bits alone decide. Above, the bits and ranges, then the categories; with lower (Unicode
+            // IgnoreCase) all of it is asked about the lower case of the character.
             struct CharClass
             {
                 std::uint32_t bits[8];
                 Vector<std::uint32_t> ranges;
                 bool negated;
+                bool lower;
+                std::uint8_t cats;
 
-                CharClass() : negated(false)
+                CharClass() : negated(false), lower(false), cats(0)
                 {
                     for (int i = 0; i < 8; ++i)
                         bits[i] = 0;
                 }
 
                 void set_bit(std::uint32_t c) noexcept { bits[c >> 5] |= (1u << (c & 31)); }
+                void clear_bit(std::uint32_t c) noexcept { bits[c >> 5] &= ~(1u << (c & 31)); }
                 bool bit(std::uint32_t c) const noexcept { return (bits[c >> 5] >> (c & 31)) & 1u; }
 
                 void add(std::uint32_t lo, std::uint32_t hi)
@@ -164,42 +280,62 @@ namespace ct
                     }
                 }
 
-                void add_digit()
+                // the literals and ranges, without the categories
+                bool listed(std::uint32_t cp) const noexcept
                 {
-                    add('0', '9');
-                }
-                void add_word()
-                {
-                    add('a', 'z');
-                    add('A', 'Z');
-                    add('0', '9');
-                    add('_', '_');
-                }
-                void add_space()
-                {
-                    add(' ', ' ');
-                    add('\t', '\r');
-                }
-                void add_not_digit()
-                {
-                    add(0, '0' - 1);
-                    add('9' + 1, 0x10FFFF);
-                }
-                void add_not_word()
-                {
-                    for (std::uint32_t c = 0; c < 128; ++c)
-                        if (!is_word(static_cast<unsigned char>(c)))
-                            set_bit(c);
-                    add(128, 0x10FFFF);
-                }
-                void add_not_space()
-                {
-                    for (std::uint32_t c = 0; c < 128; ++c)
-                        if (!is_space(static_cast<unsigned char>(c)))
-                            set_bit(c);
-                    add(128, 0x10FFFF);
+                    if (cp < 256)
+                        return bit(cp);
+                    for (std::size_t i = 0; i < ranges.size(); i += 2)
+                        if (cp >= ranges[i] && cp <= ranges[i + 1])
+                            return true;
+                    return false;
                 }
 
+                static bool in_categories(std::uint8_t cats, std::uint32_t cp) noexcept
+                {
+                    if ((cats & (Cat_Word | Cat_NotWord)) && (cats & (uni_word(cp) ? Cat_Word : Cat_NotWord)))
+                        return true;
+                    if ((cats & (Cat_Digit | Cat_NotDigit)) && (cats & (uni_digit(cp) ? Cat_Digit : Cat_NotDigit)))
+                        return true;
+                    return (cats & (Cat_Space | Cat_NotSpace)) && (cats & (uni_space(cp) ? Cat_Space : Cat_NotSpace));
+                }
+
+                // \d \w \s \D \W \S: kept by name until seal
+                void add_category(char c) noexcept
+                {
+                    cats |= c == 'd' ? Cat_Digit : c == 'D' ? Cat_NotDigit
+                          : c == 'w' ? Cat_Word : c == 'W' ? Cat_NotWord
+                          : c == 's' ? Cat_Space : Cat_NotSpace;
+                }
+
+                // Python's re.ASCII: the categories become plain characters
+                void seal_ascii()
+                {
+                    bool high = false;
+                    for (std::uint32_t c = 0; c < 128; ++c)
+                    {
+                        const unsigned char u = static_cast<unsigned char>(c);
+                        if (((cats & Cat_Digit) && is_digit(u)) || ((cats & Cat_NotDigit) && !is_digit(u)) ||
+                            ((cats & Cat_Word) && is_word(u)) || ((cats & Cat_NotWord) && !is_word(u)) ||
+                            ((cats & Cat_Space) && is_space(u)) || ((cats & Cat_NotSpace) && !is_space(u)))
+                            set_bit(c);
+                    }
+                    high = (cats & (Cat_NotDigit | Cat_NotWord | Cat_NotSpace)) != 0;
+                    if (high)
+                        add(128, 0x10FFFF);
+                    cats = 0;
+                }
+
+                void seal_unicode()
+                {
+                    if (!cats)
+                        return;
+                    for (std::uint32_t c = 0; c < 128; ++c)
+                        if (in_categories(cats, c))
+                            set_bit(c);
+                }
+
+                // ASCII IgnoreCase
                 void fold_case()
                 {
                     for (std::uint32_t c = 'a'; c <= 'z'; ++c)
@@ -212,29 +348,90 @@ namespace ct
                     }
                 }
 
+                // Unicode IgnoreCase of a set with cased characters (_compiler._optimize_charset): the lower cases of
+                // what is listed, and those that share their upper case. Before seal_unicode.
+                void fold_unicode()
+                {
+                    const std::size_t given = ranges.size();
+                    std::uint32_t low[8];
+                    for (int i = 0; i < 8; ++i)
+                        low[i] = bits[i];
+                    Vector<std::uint32_t> images;
+                    auto image = [&](std::uint32_t, std::uint32_t m) {
+                        if (!images.empty() && images.back() + 1 == m)
+                            images.back() = m;
+                        else
+                        {
+                            images.push_back(m);
+                            images.push_back(m);
+                        }
+                    };
+                    const ::ct::detail::uni::CaseRange *t = unicode::impl::UT::kLower;
+                    const std::size_t nt = unicode::impl::uni::kLowerRanges;
+                    for (std::uint32_t c = 0; c < 256;)
+                    {
+                        if (!((low[c >> 5] >> (c & 31)) & 1u))
+                        {
+                            ++c;
+                            continue;
+                        }
+                        std::uint32_t e = c;
+                        while (e + 1 < 256 && ((low[(e + 1) >> 5] >> ((e + 1) & 31)) & 1u))
+                            ++e;
+                        each_mapped(t, nt, c, e, image);
+                        c = e + 1;
+                    }
+                    for (std::size_t i = 0; i < given; i += 2)
+                        each_mapped(t, nt, ranges[i], ranges[i + 1], image);
+                    for (std::size_t i = 0; i < images.size(); i += 2)
+                        if (!(listed(images[i]) && listed(images[i + 1]) && images[i] == images[i + 1]))
+                            add(images[i], images[i + 1]);
+                    if (listed(0x130))
+                        add('i', 'i');
+                    for (const CaseFix &f : kCaseFix)
+                        if (listed(f.from) && !listed(f.to))
+                            add(f.to, f.to);
+                    lower = true;
+                    lower_ascii();
+                }
+
+                // with lower, an ASCII capital is in when its small letter is
+                void lower_ascii() noexcept
+                {
+                    for (std::uint32_t c = 'A'; c <= 'Z'; ++c)
+                    {
+                        if (bit(c + 32))
+                            set_bit(c);
+                        else
+                            clear_bit(c);
+                    }
+                }
+
                 bool contains(std::uint32_t cp) const noexcept
                 {
-                    bool in;
-                    if (cp < 256)
-                        in = bit(cp);
-                    else
-                    {
-                        in = false;
-                        for (std::size_t i = 0; i < ranges.size(); i += 2)
-                        {
-                            if (cp >= ranges[i] && cp <= ranges[i + 1])
-                            {
-                                in = true;
-                                break;
-                            }
-                        }
-                    }
-                    return in != negated;
+                    if (cp < 128)
+                        return bit(cp) != negated;
+                    return contains_high(cp) != negated;
+                }
+
+                bool contains_high(std::uint32_t cp) const noexcept
+                {
+                    if (!lower)
+                        return listed(cp) || (cats && in_categories(cats, cp));
+                    const std::uint32_t lc = uni_lower(cp);
+                    if (listed(lc) || (cats && in_categories(cats, lc)))
+                        return true;
+                    // a range that leaves the BMP also takes the upper case (RANGE_UNI_IGNORE)
+                    const std::uint32_t uc = unicode::simple_upper(lc);
+                    for (std::size_t i = 0; i < ranges.size(); i += 2)
+                        if (ranges[i + 1] > 0xFFFF && uc >= ranges[i] && uc <= ranges[i + 1])
+                            return true;
+                    return false;
                 }
 
                 bool may_match_high() const noexcept
                 {
-                    if (negated || !ranges.empty())
+                    if (negated || lower || cats || !ranges.empty())
                         return true;
                     for (int i = 4; i < 8; ++i)
                         if (bits[i])
@@ -268,7 +465,9 @@ namespace ct
                 As_Begin,
                 As_End,
                 As_WordB,
-                As_NotWordB
+                As_NotWordB,
+                As_UWordB,
+                As_UNotWordB
             };
 
             enum LookKind : std::uint8_t
@@ -300,6 +499,7 @@ namespace ct
             {
                 Op_Char,
                 Op_CharFold,
+                Op_CharFoldUni, // i, k and s: also the other characters Unicode IgnoreCase gives them
                 Op_Any,
                 Op_AnyNoNL,
                 Op_Class,
@@ -364,8 +564,28 @@ namespace ct
                 F_Multiline = 2,
                 F_DotAll = 4,
                 F_Verbose = 8,
-                F_Ascii = 16
+                F_Ascii = 16,
+                F_Unicode = 32 // only inside the parser: (?u)
             };
+
+            // str.isidentifier, as CPython asks of a group name
+            inline bool is_identifier(const char *s, std::size_t n) noexcept
+            {
+                std::size_t i = 0;
+                while (i < n)
+                {
+                    std::uint32_t cp;
+                    const std::size_t len = utf8_decode(s, n, i, cp);
+                    if (cp >= 128 && len == 1)
+                        return false; // not UTF-8
+                    const bool ok = cp < 128 ? (is_word(static_cast<unsigned char>(cp)) && !(i == 0 && is_digit(static_cast<unsigned char>(cp))))
+                                             : (i == 0 ? unicode::is_xid_start(cp) : unicode::is_xid_continue(cp));
+                    if (!ok)
+                        return false;
+                    i += len;
+                }
+                return n > 0;
+            }
 
             class Parser
             {
@@ -410,6 +630,7 @@ namespace ct
                 int depth_;
                 int root_;
                 Vector<int> open_;
+                bool said_unicode_ = false; // a global (?u)
 
                 static constexpr int kMaxDepth = 200;
                 static constexpr std::size_t kMaxGroups = 1 << 15;
@@ -513,7 +734,9 @@ namespace ct
                                 return -1;
                             CharClass one;
                             one.add(static_cast<std::uint32_t>(nd.a), static_cast<std::uint32_t>(nd.a));
-                            if (nd.flag)
+                            if (nd.flag == 2)
+                                one.fold_unicode();
+                            else if (nd.flag)
                                 one.fold_case();
                             merge_class(merged, one);
                         }
@@ -527,6 +750,8 @@ namespace ct
                         else
                             return -1;
                     }
+                    if (merged.lower)
+                        merged.lower_ascii();
                     prog_.classes.push_back(detail::move(merged));
                     return node(N_Class, static_cast<std::int32_t>(prog_.classes.size() - 1));
                 }
@@ -537,6 +762,8 @@ namespace ct
                         into.bits[i] |= from.bits[i];
                     for (std::size_t i = 0; i < from.ranges.size(); ++i)
                         into.ranges.push_back(from.ranges[i]);
+                    into.cats |= from.cats;
+                    into.lower = into.lower || from.lower;
                 }
 
                 int parse_concat()
@@ -724,9 +951,28 @@ namespace ct
                     }
                 }
 
+                int class_node(CharClass &cls)
+                {
+                    prog_.classes.push_back(detail::move(cls));
+                    return node(N_Class, static_cast<std::int32_t>(prog_.classes.size() - 1));
+                }
+
+                // N_Char flag: 0 exact, 1 both ASCII cases, 2 an ASCII letter that Unicode gives more characters
                 int literal(std::uint32_t cp)
                 {
-                    return node(N_Char, static_cast<std::int32_t>(cp), 0, (flags_ & F_IgnoreCase) ? 1 : 0);
+                    if (!(flags_ & F_IgnoreCase))
+                        return node(N_Char, static_cast<std::int32_t>(cp));
+                    if (flags_ & F_Ascii)
+                        return node(N_Char, static_cast<std::int32_t>(cp), 0, 1);
+                    if (!uni_cased(cp))
+                        return node(N_Char, static_cast<std::int32_t>(cp));
+                    const std::uint32_t lo = uni_lower(cp);
+                    if (lo < 128)
+                        return node(N_Char, static_cast<std::int32_t>(lo), 0, (lo == 'i' || lo == 'k' || lo == 's') ? 2 : 1);
+                    CharClass cls;
+                    cls.add(lo, lo);
+                    cls.fold_unicode();
+                    return class_node(cls);
                 }
 
                 bool parse_name(String &out, std::size_t off)
@@ -744,15 +990,10 @@ namespace ct
                         fail("missing group name", off);
                         return false;
                     }
-                    for (std::size_t k = start; k < i_; ++k)
+                    if (!is_identifier(p_ + start, i_ - start))
                     {
-                        unsigned char ch = static_cast<unsigned char>(p_[k]);
-                        bool ok = is_word(ch) || ch >= 0x80;
-                        if (!ok || (k == start && is_digit(ch)))
-                        {
-                            fail("bad character in group name", start);
-                            return false;
-                        }
+                        fail("bad character in group name", start);
+                        return false;
                     }
                     out = String(p_ + start, i_ - start);
                     return true;
@@ -894,8 +1135,9 @@ namespace ct
                     case 'x':
                         return F_Verbose;
                     case 'a':
-                    case 'u':
                         return F_Ascii;
+                    case 'u':
+                        return F_Unicode;
                     default:
                         return 0;
                     }
@@ -917,12 +1159,16 @@ namespace ct
                         {
                             if (minus)
                             {
-                                if (b == F_Ascii)
+                                if (b & (F_Ascii | F_Unicode))
                                     return fail("bad inline flags: cannot turn off flags 'a', 'u' and 'L'", i_);
                                 offb |= b;
                             }
                             else
+                            {
                                 on |= b;
+                                if ((on & (F_Ascii | F_Unicode)) == (F_Ascii | F_Unicode))
+                                    return fail("bad inline flags: flags 'a', 'u' and 'L' are incompatible", i_);
+                            }
                             ++i_;
                             continue;
                         }
@@ -952,7 +1198,10 @@ namespace ct
                                 return fail("global flags not at the start of the expression", off);
                             if (on == 0)
                                 return fail("missing flag", off);
-                            flags_ |= on;
+                            said_unicode_ = said_unicode_ || (on & F_Unicode) != 0;
+                            flags_ |= on & ~static_cast<unsigned>(F_Unicode);
+                            if (said_unicode_ && (flags_ & F_Ascii))
+                                return fail("ASCII and UNICODE flags are incompatible", off);
                             return node(N_Empty);
                         }
                         if (on == 0 && offb == 0 && !minus)
@@ -963,6 +1212,8 @@ namespace ct
                         return fail("bad inline flags: flag turned on and off", off);
                     unsigned saved = flags_;
                     flags_ = (flags_ | on) & ~offb;
+                    if (on & F_Unicode)
+                        flags_ &= ~static_cast<unsigned>(F_Ascii | F_Unicode);
                     int body = parse_alt();
                     if (body < 0)
                         return -1;
@@ -979,7 +1230,7 @@ namespace ct
                     for (std::size_t k = 0; k < open_.size(); ++k)
                         if (open_[k] == g)
                             return fail("cannot refer to an open group", off);
-                    return node(N_Backref, g, 0, (flags_ & F_IgnoreCase) ? 1 : 0);
+                    return node(N_Backref, g, 0, !(flags_ & F_IgnoreCase) ? 0 : (flags_ & F_Ascii) ? 1 : 2);
                 }
 
                 bool read_hex(int count, std::uint32_t &out, std::size_t off, const char *what)
@@ -1072,13 +1323,13 @@ namespace ct
                             return true;
                         }
                         e.kind = E_Node;
-                        e.node = node(N_Assert, As_WordB);
+                        e.node = node(N_Assert, (flags_ & F_Ascii) ? As_WordB : As_UWordB);
                         return true;
                     case 'B':
                         if (in_class)
                             break;
                         e.kind = E_Node;
-                        e.node = node(N_Assert, As_NotWordB);
+                        e.node = node(N_Assert, (flags_ & F_Ascii) ? As_NotWordB : As_UNotWordB);
                         return true;
                     case 'A':
                         if (in_class)
@@ -1186,36 +1437,24 @@ namespace ct
                     if (e.kind == E_Node)
                         return e.node;
                     CharClass cls;
-                    add_class_escape(cls, e.cls);
-                    prog_.classes.push_back(detail::move(cls));
-                    return node(N_Class, static_cast<std::int32_t>(prog_.classes.size() - 1));
+                    cls.add_category(e.cls);
+                    seal(cls, false);
+                    return class_node(cls);
                 }
 
-                static void add_class_escape(CharClass &cls, char c)
+                // cased: the set has a literal or range with a cased character (only asked under IgnoreCase)
+                void seal(CharClass &cls, bool cased) const
                 {
-                    switch (c)
+                    if (flags_ & F_Ascii)
                     {
-                    case 'd':
-                        cls.add_digit();
-                        break;
-                    case 'D':
-                        cls.add_not_digit();
-                        break;
-                    case 'w':
-                        cls.add_word();
-                        break;
-                    case 'W':
-                        cls.add_not_word();
-                        break;
-                    case 's':
-                        cls.add_space();
-                        break;
-                    case 'S':
-                        cls.add_not_space();
-                        break;
-                    default:
-                        break;
+                        cls.seal_ascii();
+                        if (flags_ & F_IgnoreCase)
+                            cls.fold_case();
+                        return;
                     }
+                    if ((flags_ & F_IgnoreCase) && cased)
+                        cls.fold_unicode();
+                    cls.seal_unicode();
                 }
 
                 bool class_item(Esc &e, std::size_t off)
@@ -1235,6 +1474,8 @@ namespace ct
                     CharClass cls;
                     cls.negated = eat('^');
                     bool first = true;
+                    bool cased = false;
+                    const bool ask_cased = (flags_ & F_IgnoreCase) && !(flags_ & F_Ascii);
                     for (;;)
                     {
                         if (at_end())
@@ -1251,7 +1492,7 @@ namespace ct
                             return -1;
                         if (lo.kind == E_Class)
                         {
-                            add_class_escape(cls, lo.cls);
+                            cls.add_category(lo.cls);
                             if (!at_end() && peek() == '-' && i_ + 1 < n_ && p_[i_ + 1] != ']')
                                 return fail("bad character range", item_off);
                             continue;
@@ -1265,14 +1506,16 @@ namespace ct
                             if (hi.kind == E_Class || hi.cp < lo.cp)
                                 return fail("bad character range", item_off);
                             cls.add(lo.cp, hi.cp);
+                            cased = cased || (ask_cased && any_cased(lo.cp, hi.cp));
                             continue;
                         }
+                        // a character outside the BMP is lowered as the others (CPython 3.12 leaves it as written, so
+                        // a capital one in a set never matches there)
                         cls.add(lo.cp, lo.cp);
+                        cased = cased || (ask_cased && uni_cased(lo.cp));
                     }
-                    if (flags_ & F_IgnoreCase)
-                        cls.fold_case();
-                    prog_.classes.push_back(detail::move(cls));
-                    return node(N_Class, static_cast<std::int32_t>(prog_.classes.size() - 1));
+                    seal(cls, cased);
+                    return class_node(cls);
                 }
 
                 int width(int ni) const
@@ -1430,7 +1673,9 @@ namespace ct
                     case N_Char:
                     {
                         std::uint32_t cp = static_cast<std::uint32_t>(nd.a);
-                        if (nd.flag && cp < 128 && fold(cp) != cp)
+                        if (nd.flag == 2)
+                            emit(Op_CharFoldUni, static_cast<std::int32_t>(cp));
+                        else if (nd.flag && cp < 128 && fold(cp) != cp)
                             emit(Op_CharFold, static_cast<std::int32_t>(fold(cp)));
                         else if (nd.flag && cp >= 'a' && cp <= 'z')
                             emit(Op_CharFold, static_cast<std::int32_t>(cp));
@@ -1676,6 +1921,9 @@ namespace ct
                             else if (cp >= 'A' && cp <= 'Z')
                                 set_first(set, static_cast<unsigned char>(cp + 32));
                         }
+                        // the lead bytes of U+0130 U+0131 (i), U+212A (k) and U+017F (s)
+                        if (nd.flag == 2)
+                            set_first(set, cp == 'i' ? 0xC4 : cp == 'k' ? 0xE2 : 0xC5);
                         return false;
                     }
                     case N_Any:
@@ -1777,6 +2025,7 @@ namespace ct
                 std::size_t val;
             };
 
+            CT_ABI_RECHECK_BEGIN
             class Runner
             {
             public:
@@ -1844,6 +2093,29 @@ namespace ct
                                 ++pos;
                                 ++pc;
                                 continue;
+                            }
+                            break;
+                        case Op_CharFoldUni:
+                            if (pos < n_)
+                            {
+                                const unsigned char b = static_cast<unsigned char>(s_[pos]);
+                                if (b < 0x80)
+                                {
+                                    if (fold(b) != static_cast<std::uint32_t>(in.x))
+                                        break;
+                                    ++pos;
+                                    ++pc;
+                                    continue;
+                                }
+                                std::uint32_t cp;
+                                const std::size_t len = utf8_decode(s_, n_, pos, cp);
+                                const std::uint32_t x = static_cast<std::uint32_t>(in.x);
+                                if (uni_lower(cp) == x || (x == 'i' && cp == 0x131) || (x == 's' && cp == 0x17F))
+                                {
+                                    pos += len;
+                                    ++pc;
+                                    continue;
+                                }
                             }
                             break;
                         case Op_Any:
@@ -1916,6 +2188,13 @@ namespace ct
                             if (a == npos || b == npos)
                                 break;
                             std::size_t len = b - a;
+                            if (in.arg == 2)
+                            {
+                                if (!same_lower(a, b, pos))
+                                    break;
+                                ++pc;
+                                continue;
+                            }
                             if (pos + len > n_)
                                 break;
                             bool ok = true;
@@ -2159,6 +2438,44 @@ namespace ct
                 }
 
             private:
+                // Unicode IgnoreCase of a back reference: character by character, by their lower case; moves pos
+                bool same_lower(std::size_t a, std::size_t b, std::size_t &pos) const noexcept
+                {
+                    std::size_t at = pos;
+                    while (a < b)
+                    {
+                        if (at >= n_)
+                            return false;
+                        std::uint32_t x, y;
+                        a += utf8_decode(s_, n_, a, x);
+                        at += utf8_decode(s_, n_, at, y);
+                        if (x != y && uni_lower(x) != uni_lower(y))
+                            return false;
+                    }
+                    pos = at;
+                    return true;
+                }
+
+                bool word_at(std::size_t pos) const noexcept
+                {
+                    std::uint32_t cp = static_cast<unsigned char>(s_[pos]);
+                    if (cp >= 0x80)
+                        utf8_decode(s_, n_, pos, cp);
+                    return uni_word(cp);
+                }
+
+                bool word_before(std::size_t pos) const noexcept
+                {
+                    std::uint32_t cp = static_cast<unsigned char>(s_[pos - 1]);
+                    if (cp >= 0x80)
+                    {
+                        std::size_t at = pos - 1;
+                        utf8_step_back(s_, pos, 1, at);
+                        utf8_decode(s_, n_, at, cp);
+                    }
+                    return uni_word(cp);
+                }
+
                 std::size_t unit_length(std::size_t at) const noexcept
                 {
                     std::uint32_t cp;
@@ -2282,11 +2599,21 @@ namespace ct
                         bool b = pos < n_ && is_word(static_cast<unsigned char>(s_[pos]));
                         return (a != b) == (kind == As_WordB);
                     }
+                    case As_UWordB:
+                    case As_UNotWordB:
+                    {
+                        if (kind == As_UNotWordB && n_ == 0)
+                            return false;
+                        const bool a = pos > 0 && word_before(pos);
+                        const bool b = pos < n_ && word_at(pos);
+                        return (a != b) == (kind == As_UWordB);
+                    }
                     default:
                         return false;
                     }
                 }
             };
+            CT_ABI_RECHECK_END
         }
     }
 
@@ -2295,7 +2622,10 @@ namespace ct
     class Match
     {
     public:
-        static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+        enum : std::size_t
+        {
+            npos = static_cast<std::size_t>(-1)
+        };
 
         Match() noexcept : re_(nullptr) {}
 
@@ -2350,8 +2680,6 @@ namespace ct
         std::size_t index(StringView name) const;
     };
 
-    constexpr std::size_t Match::npos;
-
     class Regex
     {
     public:
@@ -2364,7 +2692,10 @@ namespace ct
             Ascii = detail::re::F_Ascii
         };
 
-        static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+        enum : std::size_t
+        {
+            npos = static_cast<std::size_t>(-1)
+        };
 
         struct Error
         {
@@ -2497,8 +2828,6 @@ namespace ct
         }
 
     };
-
-    constexpr std::size_t Regex::npos;
 
     inline std::size_t Match::index(StringView name) const
     {
@@ -2691,13 +3020,9 @@ namespace ct
                 ++i;
                 if (name.empty())
                     return fail("missing group name", start);
-                bool numeric = true, identifier = !digit(name[0]);
+                bool numeric = true;
                 for (std::size_t k = 0; k < name.size(); ++k)
-                {
-                    const unsigned char u = static_cast<unsigned char>(name[k]);
                     numeric = numeric && digit(name[k]);
-                    identifier = identifier && (u >= 0x80 || detail::re::is_word(u));
-                }
                 if (numeric)
                 {
                     std::size_t g = 0;
@@ -2710,7 +3035,7 @@ namespace ct
                     group(g);
                     continue;
                 }
-                if (!identifier)
+                if (!detail::re::is_identifier(name.data(), name.size()))
                     return fail("bad character in group name", start);
                 const int g = group_index(name);
                 if (g < 0)

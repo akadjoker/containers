@@ -11,11 +11,11 @@ import os
 import re
 import sys
 
-I, M, S, X = 1, 2, 4, 8
+I, M, S, X, A = 1, 2, 4, 8, 16
 
 
 def pyflags(f):
-    out = re.ASCII
+    out = 0
     if f & I:
         out |= re.IGNORECASE
     if f & M:
@@ -24,6 +24,8 @@ def pyflags(f):
         out |= re.DOTALL
     if f & X:
         out |= re.VERBOSE
+    if f & A:
+        out |= re.ASCII
     return out
 
 
@@ -282,6 +284,45 @@ CASES = [
     ("\\u00e9", I, "É", None),
     ("[\\u00e9]", I, "É", None),
     ("\\w", I, "é", None),
+    # Unicode by default, ASCII only with the flag
+    ("\\w+", 0, "olá mundo_1 Ωμέγα 中文 ½²", None),
+    ("\\w+", A, "olá mundo_1 Ωμέγα 中文 ½²", None),
+    ("\\W+", 0, "um, dois… três!", None),
+    ("\\d+", 0, "a12 \u0663\u0664 \uff15 \u00b2", None),
+    ("\\d+", A, "a12 \u0663\u0664 \uff15 \u00b2", None),
+    ("\\s+", 0, "a\u00a0b\u3000c\x1cd\u2028e\u180ef", None),
+    ("\\s+", A, "a\u00a0b\u3000c\x1cd\u2028e f", None),
+    ("\\S+", 0, "a\u00a0b c", None),
+    ("\\b\\w+\\b", 0, "é não três", None),
+    ("\\B.", 0, "éé à", None),
+    ("\\b", A, "é a", None),
+    ("(?a:\\w+)\\w", 0, "abé cd", None),
+    ("(?a)(?u:\\w+) \\w+", 0, "été été", None),
+    ("[^\\w]+", 0, "naïve café!", None),
+    ("[\\W\\d]+", 0, "é1!ç", None),
+    ("é+", I, "éÉ e E", None),
+    ("straße", I, "STRASSE STRAẞE Straße", None),
+    ("σ+", I, "Σσς", None),
+    ("[α-ω]+", I, "ΑΒΓ αβγ ϴ", None),
+    ("[^α-ω]+", I, "ΑΒΓ x", None),
+    ("i+", I, "iI\u0130\u0131", None),
+    ("k+", I, "kK\u212a", None),
+    ("s+", I, "sS\u017f", None),
+    ("s+", I | A, "sS\u017f", None),
+    ("[a-z]+", I, "Ab\u0130\u0131\u017f\u212a é", None),
+    ("[^a-z]+", I, "Ab\u0130\u0131\u017f\u212a é", None),
+    ("\u00b5x", I, "\u03bcx \u039cX", None),
+    ("ǅ+", I, "Ǆǅǆ", None),
+    ("é+", I | A, "éÉ", None),
+    ("(é)\\1", I, "éÉ", None),
+    ("(é)\\1", I | A, "éÉ éé", None),
+    ("(s)\\1", I, "sS s\u017f", None),
+    ("(k)\\1", I, "k\u212a \u212aK", None),
+    ("(ab)-\\1", I, "aB-Ab", None),
+    ("\U00010428+", I, "\U00010400\U00010428", None),
+    ("[\U00010428-\U0001044f]+", I, "\U00010400\U00010428", None),
+    ("(?P<nome_é>\\w+) (?P=nome_é)", 0, "olá olá", "\\g<nome_é>"),
+    ("(?P<π2>x)", A, "x", None),
     # empty matches and iteration
     ("a*", 0, "baaab", None),
     ("", 0, "", None),
@@ -499,7 +540,7 @@ def main():
             n += 1
     for pattern in ERRORS:
         try:
-            re.compile(pattern, re.ASCII)
+            re.compile(pattern)
         except re.error as e:
             lines.append("{\"error\", %s, 0, nullptr, 0, 0, nullptr, 0, %s, {nullptr}}," % (cstr(pattern), cstr(str(e))))
             n += 1

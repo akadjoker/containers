@@ -82,7 +82,9 @@ namespace
             {
                 ASSERT_LE(v[i - 1].key, v[i].key) << what << " posicao " << i;
                 if (stable && v[i - 1].key == v[i].key)
+                {
                     ASSERT_LT(v[i - 1].idx, v[i].idx) << what << " estabilidade na posicao " << i;
+                }
             }
         }
         ASSERT_EQ(sk, sum_keys) << what;

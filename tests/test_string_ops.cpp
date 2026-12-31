@@ -86,7 +86,9 @@ TEST(StringOps, PlusMatchesAppendAcrossSizes)
             ASSERT_EQ(got.c_str()[na + nb], '\0');
             ASSERT_TRUE(strlen(got.c_str()) == na + nb);
             if (na + nb > 23)
+            {
                 ASSERT_EQ(got.capacity(), na + nb) << "capacidade exacta na heap";
+            }
             // com const char *
             const ct::String r1 = a + b.c_str();
             ASSERT_TRUE(r1 == want);

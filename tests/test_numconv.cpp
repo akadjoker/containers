@@ -516,7 +516,9 @@ TEST(NumconvString, ToIntMatchesSaturatedStrtolOnRandomText)
         int out;
         const bool ok = ct::String(buf).to_int(out);
         if (ok)
+        {
             ASSERT_EQ(out, want) << buf;
+        }
     }
 }
 

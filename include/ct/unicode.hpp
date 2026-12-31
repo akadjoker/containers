@@ -514,6 +514,23 @@ namespace ct
             return impl::case_map(impl::UT::kFold, impl::uni::kFoldRanges, cp, m) ? m : cp;
         }
 
+        // General_Category, as its bit number in the tables' GcOrder (Ll 5 ... Nd 13 ... Zs 29)
+        inline unsigned general_category(std::uint32_t cp) noexcept
+        {
+            return impl::UT::kGcVal[impl::count_le(impl::UT::kGcStart, impl::uni::kGcRuns, cp) - 1];
+        }
+
+        // XID_Start and XID_Continue: identifiers (UAX 31)
+        inline bool is_xid_start(std::uint32_t cp) noexcept
+        {
+            return impl::count_le(impl::UT::kXidStartPts, impl::uni::kXidStartPoints, cp) & 1u;
+        }
+
+        inline bool is_xid_continue(std::uint32_t cp) noexcept
+        {
+            return impl::count_le(impl::UT::kXidContinuePts, impl::uni::kXidContinuePoints, cp) & 1u;
+        }
+
         inline unsigned combining_class(std::uint32_t cp) noexcept
         {
             return impl::nf_prop(cp) & impl::kCccMask;

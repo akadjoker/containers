@@ -123,7 +123,7 @@ TEST(HashLayoutBig, ReferencesToValuesSurviveRehashAndEverythingWorks)
         const auto &cm = m;
         count = 0;
         for (auto it = cm.begin(); it != cm.end(); ++it)
-            count += it->value.v[0] >= 0 ? 1 : 0;
+            count += it->value.v[31] == it->value.v[0] + 31 ? 1 : 0;
         EXPECT_EQ(count, 5000u);
         // apagar, o resto continua la
         for (int i = 0; i < 5000; i += 2)
@@ -301,7 +301,9 @@ TEST(HashLayoutDist, AllStringKeysCollidingSaturateTheDistance)
     {
         const int *p = m.find(ct::String("k") + ct::String::number(i));
         if (p)
+        {
             ASSERT_EQ(*p & 1, 1) << i;
+        }
     }
 }
 
@@ -554,7 +556,9 @@ TEST(HashLayoutModes, RandomOperationsOnABigValueMapAgainstADirectArrayModel)
             Big *p = m.find(k);
             ASSERT_EQ(p != nullptr, has[static_cast<size_t>(k)] != 0);
             if (p)
+            {
                 ASSERT_EQ(p->v[3], val[static_cast<size_t>(k)] + 3);
+            }
         }
         else if (what == 98)
         {

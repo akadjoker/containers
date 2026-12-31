@@ -357,15 +357,17 @@ def main():
     nbin = len(BINARY)
     w("            struct CompPair\n            {\n                std::uint32_t a;\n                std::uint32_t b;\n                std::uint32_t c;\n            };\n")
     w("            enum : std::size_t\n            {")
-    w("                kGcRuns = %d,\n                kScRuns = %d,\n                kScxRows = %d,\n                kUpperRanges = %d,\n                kFoldRanges = %d,\n                kBinCount = %d,\n                kScriptCount = %d,\n                kLowerRanges = %d,\n                kSpecialUpper = %d,\n                kSpecialLower = %d,\n                kNfRuns = %d,\n                kDecCount = %d,\n                kCompCount = %d,\n                kBinCased = %d,\n                kBinCaseIgnorable = %d"
+    w("                kGcRuns = %d,\n                kScRuns = %d,\n                kScxRows = %d,\n                kUpperRanges = %d,\n                kFoldRanges = %d,\n                kBinCount = %d,\n                kScriptCount = %d,\n                kLowerRanges = %d,\n                kSpecialUpper = %d,\n                kSpecialLower = %d,\n                kNfRuns = %d,\n                kDecCount = %d,\n                kCompCount = %d,\n                kBinCased = %d,\n                kBinCaseIgnorable = %d,\n                kXidStartPoints = %d,\n                kXidContinuePoints = %d"
       % (len(gc_start), len(sc_start), len(scx_lo), len(upr), len(fdr), nbin, len(sc_names), len(lwr),
          len(sp_cps), len(sl_cps), len(nf_start), len(dec_cp), len(comp),
-         [b[0] for b in BINARY].index("Cased"), [b[0] for b in BINARY].index("Case_Ignorable")))
+         [b[0] for b in BINARY].index("Cased"), [b[0] for b in BINARY].index("Case_Ignorable"),
+         len(toggles(props["XID_Start"])), len(toggles(props["XID_Continue"]))))
     w("            };\n")
     w("            template <typename T = void>\n            struct Tables\n            {")
     for decl in ["std::uint32_t kGcStart[]", "std::uint8_t kGcVal[]", "std::uint32_t kScStart[]", "std::uint8_t kScVal[]",
                  "std::uint32_t kScxLo[]", "std::uint32_t kScxHi[]", "std::uint32_t kScxOff[]", "std::uint8_t kScxPool[]",
-                 "std::uint32_t kBinOff[]", "std::uint32_t kBinPts[]", "CaseRange kUpper[]", "CaseRange kFold[]",
+                 "std::uint32_t kBinOff[]", "std::uint32_t kBinPts[]", "std::uint32_t kXidStartPts[]",
+                 "std::uint32_t kXidContinuePts[]", "CaseRange kUpper[]", "CaseRange kFold[]",
                  "CaseRange kLower[]", "std::uint32_t kSpUpCp[]", "std::uint32_t kSpUpOff[]", "std::uint32_t kSpLoCp[]",
                  "std::uint32_t kSpLoOff[]", "std::uint32_t kSpPool[]", "std::uint32_t kNfStart[]", "std::uint16_t kNfVal[]",
                  "std::uint32_t kDecCp[]", "std::uint32_t kDecVal[]", "std::uint32_t kDecPool[]", "CompPair kComp[]",
@@ -393,6 +395,9 @@ def main():
         offs.append(len(pts))
     define("std::uint32_t", "kBinOff", arr(offs))
     define("std::uint32_t", "kBinPts", arr(pts, 12))
+    # the two identifier properties again on their own, so that a user of them alone does not link every binary property
+    define("std::uint32_t", "kXidStartPts", arr(toggles(props["XID_Start"]), 12))
+    define("std::uint32_t", "kXidContinuePts", arr(toggles(props["XID_Continue"]), 12))
 
     def cr(rows):
         return ",\n".join("                {%d,%d,%d,%d}" % r for r in rows)

@@ -124,7 +124,9 @@ TEST(EdgeSort, AllPatternsAllSizesAroundTheSmallSortLimit)
             for (size_t k = 0; k < v.size(); ++k)
             {
                 if (k)
+                {
                     ASSERT_LE(v[k - 1], v[k]);
+                }
                 sum2 += static_cast<uint64_t>(v[k]);
                 x2 ^= static_cast<uint64_t>(v[k]) * 0x9e3779b97f4a7c15ull;
             }
@@ -464,7 +466,8 @@ TEST(EdgeHashMap, CopyAndAssignKeepEveryEntry)
             small = src;
             ASSERT_EQ(small.size(), src.size());
             ASSERT_EQ(sum_values(small), sum_values(src));
-            small = small;
+            const ct::HashMap<int, int> &same = small;
+            small = same;
             ASSERT_EQ(small.size(), src.size());
         }
     }
@@ -581,7 +584,9 @@ TEST(EdgeHashMap, RandomDifferentialAgainstDirectArray)
             ASSERT_EQ(p != nullptr, ref_has[k] != 0);
             ASSERT_EQ(s.contains(k * 977), ref_has[k] != 0);
             if (p)
+            {
                 ASSERT_EQ(*p, ref_val[k]);
+            }
         }
         else if (what == 98)
         {
@@ -944,7 +949,8 @@ TEST(EdgeSelfReference, StringAppendInsertAssignOfItself)
             for (size_t i = 0; i + 1 < n; ++i)
                 ASSERT_EQ(u[i], base[i + 1]);
             ct::String w(base);
-            w = w;
+            const ct::String &same = w;
+            w = same;
             ASSERT_TRUE(w == base);
         }
     }
@@ -1313,7 +1319,9 @@ TEST(EdgeNumbers, JsonIntegersAndRealsAtTheLimits)
     EXPECT_EQ(j.as_double(), 0.0);
     j = ct::Json::parse("1e309", &err);
     if (!err)
+    {
         EXPECT_TRUE(j.as_double() > DBL_MAX);
+    }
     const char *bad[] = {"01", "+1", ".5", "1.", "1e", "0x10", "NaN", "Infinity", "-Infinity", "nan", "inf", "1 2",
                          "1,", "[1,]", "--1", "1e+", "-", "", "  "};
     for (const char *b : bad)

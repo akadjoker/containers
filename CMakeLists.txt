@@ -42,7 +42,7 @@ add_library(ct_sockets INTERFACE)
 add_library(ct::sockets ALIAS ct_sockets)
 target_link_libraries(ct_sockets INTERFACE ct_threads ${CMAKE_DL_LIBS})
 if(WIN32)
-  target_link_libraries(ct_sockets INTERFACE ws2_32)
+  target_link_libraries(ct_sockets INTERFACE ws2_32 crypt32)
 endif()
 
 add_library(ct_tls_mbedtls INTERFACE)

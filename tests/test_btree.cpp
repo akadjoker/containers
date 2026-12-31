@@ -465,7 +465,9 @@ TEST(BTreeMapDifferential, MillionOperationsAgainstTreeMapHitEveryRebalancePath)
                 int *q = t.find(k);
                 ASSERT_EQ(p != nullptr, q != nullptr);
                 if (p)
+                {
                     ASSERT_EQ(*p, *q);
+                }
             }
             else
             {
@@ -473,7 +475,9 @@ TEST(BTreeMapDifferential, MillionOperationsAgainstTreeMapHitEveryRebalancePath)
                 auto qt = t.lower_bound_it(k);
                 ASSERT_EQ(it == b.end(), qt == t.end());
                 if (it != b.end())
+                {
                     ASSERT_EQ(it->key, qt->key);
+                }
             }
             ASSERT_EQ(b.size(), t.size());
             if (i % 997 == 0)
@@ -534,7 +538,9 @@ TEST(BTreeMapDifferential, DefaultNodeSizeWithStringKeys)
             int *q = t.find(k);
             ASSERT_EQ(p != nullptr, q != nullptr);
             if (p)
+            {
                 ASSERT_EQ(*p, *q);
+            }
         }
         if (i % 5003 == 0)
         {
@@ -756,7 +762,9 @@ TEST(BTreeEdge, OverAlignedAndHugeValues)
         ASSERT_TRUE(aligned(&e.value, 64));
     for (int i = 0; i < 700; ++i)
         if (i % 3)
+        {
             ASSERT_EQ(a.find(i)->v, ac.find(i)->v);
+        }
     EXPECT_GE(h.leaf_capacity(), 8u);
     EXPECT_EQ(h.find(7)->bytes[100], static_cast<char>((7 * 67) % 200)); // 7 = i * 3 % 200 com i = 67
 }

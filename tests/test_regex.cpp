@@ -510,3 +510,27 @@ TEST(Regex, MuitosGruposNaoPenalizamPosicoesOndeNadaFoiCapturado)
     ASSERT_TRUE(re.search("bz", &m));
     EXPECT_EQ(m.start(), 0u);
 }
+
+TEST(Regex, UnicodeByDefaultAsciiByFlag)
+{
+    const char *text = "a \xC3\xA9 \xF0\x90\x90\x80"; // a é U+10400
+    EXPECT_EQ(Regex::compile("\\w").findall(text).size(), 3u);
+    EXPECT_EQ(Regex::compile("\\w", Regex::Ascii).findall(text).size(), 1u);
+    EXPECT_EQ(Regex::compile("(?a)\\w").findall(text).size(), 1u);
+    EXPECT_EQ(Regex::compile("(?u)\\w").findall(text).size(), 3u);
+    EXPECT_EQ(Regex::compile("(?u:\\w)", Regex::Ascii).findall(text).size(), 3u);
+    for (const char *bad : {"(?au)x", "(?ua:x)", "(?a)(?u)x", "(?-u:x)", "(?P<\xC2\xB2>x)", "(?P<a-b>x)"})
+    {
+        Regex::Error err;
+        EXPECT_FALSE(static_cast<bool>(Regex::compile(bad, 0, &err))) << bad;
+    }
+    EXPECT_FALSE(static_cast<bool>(Regex::compile("(?u)x", Regex::Ascii)));
+
+    const Regex named = Regex::compile("(?P<\xCF\x80_2>x)");
+    ASSERT_TRUE(static_cast<bool>(named));
+    EXPECT_EQ(named.group_index("\xCF\x80_2"), 1);
+    EXPECT_EQ(std::string(named.sub("x", "\\g<\xCF\x80_2>!").c_str()), "x!");
+
+    // a set keeps a capital letter outside the BMP (CPython 3.12 loses it)
+    EXPECT_TRUE(Regex::compile("[\xF0\x90\x90\x80x]", Regex::IgnoreCase).fullmatch("\xF0\x90\x90\x80"));
+}

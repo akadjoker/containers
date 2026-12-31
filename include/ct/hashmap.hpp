@@ -674,10 +674,11 @@ namespace ct
         {
             construct_slot(i, Mode(), detail::forward<KK>(k), detail::forward<VV>(v));
         }
+        // The cast lets an int value go into a narrower V, as mode 1 allows (clang rejects it in braces).
         template <typename KK, typename VV>
         void construct_slot(size_type i, detail::integral_constant<int, 0>, KK &&k, VV &&v)
         {
-            ::new (static_cast<void *>(&slots_[i])) Stored{detail::forward<KK>(k), detail::forward<VV>(v)};
+            ::new (static_cast<void *>(&slots_[i])) Stored{detail::forward<KK>(k), static_cast<V>(detail::forward<VV>(v))};
         }
         template <typename KK, typename VV>
         void construct_slot(size_type i, detail::integral_constant<int, 1>, KK &&k, VV &&v)
@@ -690,7 +691,7 @@ namespace ct
         void construct_slot(size_type i, detail::integral_constant<int, 2>, KK &&k, VV &&v)
         {
             Stored *block = slab().take(allocator());
-            ::new (static_cast<void *>(block)) Stored{detail::forward<KK>(k), detail::forward<VV>(v)};
+            ::new (static_cast<void *>(block)) Stored{detail::forward<KK>(k), static_cast<V>(detail::forward<VV>(v))};
             slots_[i] = block;
         }
 
